@@ -1655,9 +1655,13 @@ export function initWizardChess() {
       try {
 
       async function loadGltfModel(baseName) {
+        const rawBase = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL)
+          ? String(import.meta.env.BASE_URL)
+          : './';
+        const assetPrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
         let arrayBuffer = null;
         try {
-          const resB64 = await fetch(`./assets/glb/${baseName}.glb.gz.b64`);
+          const resB64 = await fetch(`${assetPrefix}assets/glb/${baseName}.glb.gz.b64`);
           if (resB64.ok) {
             const b64Text = (await resB64.text()).trim();
             if (b64Text.length > 64) {
@@ -1674,13 +1678,13 @@ export function initWizardChess() {
         } catch (e) {}
 
         if (!arrayBuffer) {
-          const resGlb = await fetch(`./assets/glb/${baseName}.glb`);
+          const resGlb = await fetch(`${assetPrefix}assets/glb/${baseName}.glb`);
           if (!resGlb.ok) throw new Error(`Failed to fetch ${baseName}`);
           arrayBuffer = await resGlb.arrayBuffer();
         }
 
         return new Promise((resolve, reject) => {
-          gltfLoader.parse(arrayBuffer, './assets/glb/', (gltf) => resolve(gltf), (err) => reject(err));
+          gltfLoader.parse(arrayBuffer, `${assetPrefix}assets/glb/`, (gltf) => resolve(gltf), (err) => reject(err));
         });
       }
       let loadedCount = 0;
@@ -1971,6 +1975,18 @@ export function initWizardChess() {
     const guardianDomeGroup = new THREE.Group();
     scene.add(guardianDomeGroup);
     const activeAbilityPulses = [];
+    const activePieceSkillAnims = [];
+
+    // Pre-allocated shared geometries for high-FPS tactical VFX (never disposed per pulse)
+    const sharedSkillTorusGeo = new THREE.TorusGeometry(0.16, 0.012, 10, 32);
+    const sharedSkillOctaGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const sharedSkillConeGeo = new THREE.ConeGeometry(0.22, 0.36, 16, 1, true);
+    const sharedSkillIcoGeo = new THREE.IcosahedronGeometry(0.22, 1);
+    const sharedSkillOrbGeo = new THREE.SphereGeometry(0.045, 12, 10);
+    const sharedSkillSpireGeo = new THREE.CylinderGeometry(0.012, 0.045, 0.44, 8);
+    const sharedGuardianDomeGeo = new THREE.SphereGeometry(0.185, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const sharedGuardianRingGeo = new THREE.RingGeometry(0.155, 0.19, 32);
+    sharedGuardianRingGeo.rotateX(-Math.PI / 2);
 
     const TACTICAL_ABILITY_META = {
       threat_radar: { id: 'threat_radar', color: 0x38bdf8, requiresTargeting: false },
@@ -2044,20 +2060,106 @@ export function initWizardChess() {
       );
     }
 
+    function restorePieceRestPose(anim) {
+      if (!anim || !anim.piece || !anim.piece.mesh) return;
+      const mesh = anim.piece.mesh;
+      const worldPos = boardToWorld(anim.piece.r, anim.piece.c);
+      mesh.position.set(worldPos.x, BOARD_SURFACE_Y, worldPos.z);
+      mesh.rotation.set(0, anim.baseRotY, 0);
+      mesh.scale.setScalar(BOARD_SQ_SIZE);
+    }
+
+    function clearPieceSkillAnims() {
+      for (let i = activePieceSkillAnims.length - 1; i >= 0; i--) {
+        restorePieceRestPose(activePieceSkillAnims[i]);
+      }
+      activePieceSkillAnims.length = 0;
+    }
+
+    function findSkillCasterPiece(actorColor, preferredSquare = null) {
+      if (preferredSquare) {
+        const pref = boardState[preferredSquare.r]?.[preferredSquare.c];
+        if (pref && pref.color === actorColor && pref.mesh) return pref;
+      }
+      if (selectedSquare) {
+        const sel = boardState[selectedSquare.r]?.[selectedSquare.c];
+        if (sel && sel.color === actorColor && sel.mesh) return sel;
+      }
+      let queenFallback = null;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r]?.[c];
+          if (!p || p.color !== actorColor || !p.mesh) continue;
+          if (p.type === 'king') return p;
+          if (p.type === 'queen' && !queenFallback) queenFallback = p;
+        }
+      }
+      return queenFallback;
+    }
+
+    function triggerPieceSkillAnim(piece, style, duration = 0.95, targetSquare = null) {
+      if (!piece || !piece.mesh) return;
+      for (let i = activePieceSkillAnims.length - 1; i >= 0; i--) {
+        if (activePieceSkillAnims[i].piece === piece) {
+          restorePieceRestPose(activePieceSkillAnims[i]);
+          activePieceSkillAnims.splice(i, 1);
+        }
+      }
+      const basePos = boardToWorld(piece.r, piece.c);
+      const baseRotY = piece.color === 'w' ? Math.PI : 0;
+      let aimRotY = baseRotY;
+      if (targetSquare) {
+        const targetPos = boardToWorld(targetSquare.r, targetSquare.c);
+        const dx = targetPos.x - basePos.x;
+        const dz = targetPos.z - basePos.z;
+        if (dx * dx + dz * dz > 0.001) {
+          aimRotY = Math.atan2(dx, dz);
+        }
+      }
+      activePieceSkillAnims.push({
+        piece,
+        r: piece.r,
+        c: piece.c,
+        baseX: basePos.x,
+        baseZ: basePos.z,
+        baseRotY,
+        aimRotY,
+        elapsed: 0,
+        duration,
+        style
+      });
+    }
+
+    function disposeAbilityMeshSafe(obj) {
+      if (!obj) return;
+      obj.traverse((child) => {
+        if (!child.userData?.sharedGeo && child.geometry && typeof child.geometry.dispose === 'function') {
+          child.geometry.dispose();
+        }
+        if (child.material) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const m of mats) {
+            if (m && typeof m.dispose === 'function') m.dispose();
+          }
+        }
+      });
+    }
+
     function clearAbilityVfx() {
       while (abilityVfxGroup.children.length > 0) {
         const ch = abilityVfxGroup.children[0];
         abilityVfxGroup.remove(ch);
-        disposeObjectTree(ch);
+        disposeAbilityMeshSafe(ch);
       }
       activeAbilityPulses.length = 0;
+      clearPieceSkillAnims();
     }
 
     function rebuildGuardianShieldMeshes() {
       while (guardianDomeGroup.children.length > 0) {
         const ch = guardianDomeGroup.children[0];
         guardianDomeGroup.remove(ch);
-        disposeObjectTree(ch);
+        disposeAbilityMeshSafe(ch);
       }
       for (const col of ['w', 'b']) {
         const sh = activeGuardianShields[col];
@@ -2072,29 +2174,44 @@ export function initWizardChess() {
         domeRoot.position.set(pos.x, BOARD_SURFACE_Y, pos.z);
         domeRoot.userData.color = col;
 
-        const domeGeo = new THREE.SphereGeometry(0.185, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.56);
         const domeMat = new THREE.MeshBasicMaterial({
           color: 0x22d3ee,
           transparent: true,
           opacity: 0.24,
           wireframe: true,
+          depthWrite: false,
           side: THREE.DoubleSide
         });
-        const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+        const domeMesh = new THREE.Mesh(sharedGuardianDomeGeo, domeMat);
+        domeMesh.userData.sharedGeo = true;
         domeMesh.position.y = 0.02;
         domeRoot.add(domeMesh);
 
-        const ringGeo = new THREE.RingGeometry(0.155, 0.19, 32);
-        ringGeo.rotateX(-Math.PI / 2);
         const ringMat = new THREE.MeshBasicMaterial({
           color: 0x67e8f9,
           transparent: true,
           opacity: 0.85,
+          depthWrite: false,
           side: THREE.DoubleSide
         });
-        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+        const ringMesh = new THREE.Mesh(sharedGuardianRingGeo, ringMat);
+        ringMesh.userData.sharedGeo = true;
         ringMesh.position.y = 0.014;
         domeRoot.add(ringMesh);
+
+        const orbitMat = new THREE.MeshBasicMaterial({
+          color: 0xa5f3fc,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const orbitRing = new THREE.Mesh(sharedSkillTorusGeo, orbitMat);
+        orbitRing.userData.sharedGeo = true;
+        orbitRing.rotation.x = Math.PI * 0.34;
+        orbitRing.position.y = 0.14;
+        orbitRing.scale.setScalar(1.06);
+        domeRoot.add(orbitRing);
 
         guardianDomeGroup.add(domeRoot);
       }
@@ -2107,6 +2224,7 @@ export function initWizardChess() {
         color: 0x22d3ee,
         transparent: true,
         opacity: 0.95,
+        depthWrite: false,
         side: THREE.DoubleSide
       });
       const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
@@ -2182,6 +2300,7 @@ export function initWizardChess() {
         color: colorHex,
         transparent: true,
         opacity: 0.9,
+        depthWrite: false,
         side: THREE.DoubleSide
       });
       const mesh = new THREE.Mesh(geo, mat);
@@ -2194,7 +2313,73 @@ export function initWizardChess() {
         maxLife: duration,
         baseOpacity: 0.9,
         pulseSpeed,
-        expand: false
+        expand: false,
+        baseScale: 1,
+        scalePop: true
+      });
+    }
+
+    function spawnAbilityCrystal(r, c, colorHex, duration = 4.6, yOffset = 0.42, scaleVal = 0.85) {
+      const pos = boardToWorld(r, c);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const mesh = new THREE.Mesh(sharedSkillOctaGeo, mat);
+      mesh.userData.sharedGeo = true;
+      mesh.position.set(pos.x, BOARD_SURFACE_Y + yOffset, pos.z);
+      mesh.scale.setScalar(scaleVal);
+      abilityVfxGroup.add(mesh);
+      activeAbilityPulses.push({
+        mesh,
+        mat,
+        life: duration,
+        maxLife: duration,
+        baseOpacity: 0.92,
+        pulseSpeed: 4.2,
+        expand: false,
+        baseY: BOARD_SURFACE_Y + yOffset,
+        bobAmp: 0.035,
+        bobSpeed: 3.8,
+        spinY: 3.1,
+        baseScale: scaleVal,
+        scalePop: true
+      });
+    }
+
+    function spawnAbilityHaloTorus(r, c, colorHex, duration = 4.6, yOffset = 0.22, tiltX = Math.PI * 0.5, scaleVal = 1.0, spinY = 2.6, spinX = 0) {
+      const pos = boardToWorld(r, c);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const mesh = new THREE.Mesh(sharedSkillTorusGeo, mat);
+      mesh.userData.sharedGeo = true;
+      mesh.position.set(pos.x, BOARD_SURFACE_Y + yOffset, pos.z);
+      mesh.rotation.x = tiltX;
+      mesh.scale.setScalar(scaleVal);
+      abilityVfxGroup.add(mesh);
+      activeAbilityPulses.push({
+        mesh,
+        mat,
+        life: duration,
+        maxLife: duration,
+        baseOpacity: 0.88,
+        pulseSpeed: 3.6,
+        expand: false,
+        baseY: BOARD_SURFACE_Y + yOffset,
+        bobAmp: 0.018,
+        bobSpeed: 3.2,
+        spinY,
+        spinX,
+        baseScale: scaleVal,
+        scalePop: true
       });
     }
 
@@ -2205,14 +2390,15 @@ export function initWizardChess() {
       const midZ = (p1.z + p2.z) * 0.5;
       const pts = [
         new THREE.Vector3(p1.x, BOARD_SURFACE_Y + 0.24, p1.z),
-        new THREE.Vector3(midX, BOARD_SURFACE_Y + 0.42, midZ),
+        new THREE.Vector3(midX, BOARD_SURFACE_Y + 0.44, midZ),
         new THREE.Vector3(p2.x, BOARD_SURFACE_Y + 0.24, p2.z)
       ];
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
       const mat = new THREE.LineBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.88
+        opacity: 0.88,
+        depthWrite: false
       });
       const line = new THREE.Line(geo, mat);
       abilityVfxGroup.add(line);
@@ -2233,7 +2419,45 @@ export function initWizardChess() {
       const meta = TACTICAL_ABILITY_META[abilityId];
       if (!meta) return;
 
+      const caster = findSkillCasterPiece(actorColor);
+      const casterPos = caster ? boardToWorld(caster.r, caster.c) : { x: 0, z: 0 };
+
       if (abilityId === 'threat_radar') {
+        if (caster) triggerPieceSkillAnim(caster, 'radar_sweep', 0.95);
+        // 3D Arcane Radar Gyroscope + Sweeping Scanner Cone above caster
+        const casterR = caster ? caster.r : (actorColor === 'w' ? 7 : 0);
+        const casterC = caster ? caster.c : 4;
+        spawnAbilityHaloTorus(casterR, casterC, 0x38bdf8, 4.6, 0.38, Math.PI * 0.34, 1.35, 3.8, 1.1);
+        spawnAbilityHaloTorus(casterR, casterC, 0x7dd3fc, 4.6, 0.38, -Math.PI * 0.28, 1.05, -4.4, 0.8);
+        const coneMat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide
+        });
+        const coneMesh = new THREE.Mesh(sharedSkillConeGeo, coneMat);
+        coneMesh.userData.sharedGeo = true;
+        coneMesh.position.set(casterPos.x, BOARD_SURFACE_Y + 0.22, casterPos.z);
+        coneMesh.rotation.x = Math.PI;
+        abilityVfxGroup.add(coneMesh);
+        activeAbilityPulses.push({
+          mesh: coneMesh,
+          mat: coneMat,
+          life: 1.8,
+          maxLife: 1.8,
+          baseOpacity: 0.24,
+          pulseSpeed: 5.5,
+          expand: false,
+          spinY: 6.2,
+          baseScale: 1.4,
+          scalePop: true
+        });
+        impactFlashLight.color.setHex(0x38bdf8);
+        impactFlashLight.position.set(casterPos.x, BOARD_SURFACE_Y + 0.55, casterPos.z);
+        impactFlashLight.intensity = 4.2;
+
         for (let r = 0; r < 8; r++) {
           for (let c = 0; c < 8; c++) {
             const p = boardState[r][c];
@@ -2241,6 +2465,7 @@ export function initWizardChess() {
               const threats = getPiecesAttackingSquare(r, c, enemyColor, boardState);
               if (threats.length > 0) {
                 spawnAbilityRing(r, c, 0xef4444, 4.8, 0.13, 0.175, 4.5);
+                spawnAbilityCrystal(r, c, 0xef4444, 4.8, 0.44, 0.85);
                 for (const th of threats) {
                   spawnAbilityRing(th.r, th.c, 0x38bdf8, 4.8, 0.115, 0.15, 3.0);
                   spawnAbilitySightline(th.r, th.c, r, c, 0x38bdf8, 4.8);
@@ -2250,6 +2475,38 @@ export function initWizardChess() {
           }
         }
       } else if (abilityId === 'safe_path_pulse') {
+        if (caster) triggerPieceSkillAnim(caster, 'glide_hop', 0.85);
+        const casterR = caster ? caster.r : (actorColor === 'w' ? 7 : 0);
+        const casterC = caster ? caster.c : 4;
+        spawnAbilityHaloTorus(casterR, casterC, 0x2ecc71, 2.2, 0.16, Math.PI * 0.5, 1.35, 3.4, 0);
+        // Sanctuary wave emanating outward from caster
+        const waveGeo = new THREE.RingGeometry(0.14, 0.22, 40);
+        waveGeo.rotateX(-Math.PI / 2);
+        const waveMat = new THREE.MeshBasicMaterial({
+          color: 0x34d399,
+          transparent: true,
+          opacity: 0.88,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide
+        });
+        const waveMesh = new THREE.Mesh(waveGeo, waveMat);
+        waveMesh.position.set(casterPos.x, BOARD_SURFACE_Y + 0.024, casterPos.z);
+        abilityVfxGroup.add(waveMesh);
+        activeAbilityPulses.push({
+          mesh: waveMesh,
+          mat: waveMat,
+          life: 0.95,
+          maxLife: 0.95,
+          baseOpacity: 0.88,
+          pulseSpeed: 1,
+          expand: true,
+          endScale: 6.5
+        });
+        impactFlashLight.color.setHex(0x2ecc71);
+        impactFlashLight.position.set(casterPos.x, BOARD_SURFACE_Y + 0.45, casterPos.z);
+        impactFlashLight.intensity = 4.0;
+
         const candidates = [];
         if (selectedSquare && boardState[selectedSquare.r]?.[selectedSquare.c]?.color === actorColor) {
           candidates.push(selectedSquare);
@@ -2261,6 +2518,7 @@ export function initWizardChess() {
           }
         }
         const markedSafe = new Set();
+        let crystalBudget = 16;
         for (const sq of candidates) {
           const moves = getLegalMovesForPiece(sq.r, sq.c);
           for (const m of moves) {
@@ -2270,48 +2528,103 @@ export function initWizardChess() {
             if (attackers.length === 0) {
               markedSafe.add(k);
               spawnAbilityRing(m.r, m.c, 0x2ecc71, 4.8, 0.08, 0.12, 3.6);
+              if (crystalBudget > 0) {
+                crystalBudget--;
+                spawnAbilityCrystal(m.r, m.c, 0x34d399, 4.8, 0.14, 0.65);
+              }
             } else if (selectedSquare) {
               spawnAbilityRing(m.r, m.c, 0xf59e0b, 4.8, 0.09, 0.13, 4.8);
+              if (crystalBudget > 0) {
+                crystalBudget--;
+                spawnAbilityCrystal(m.r, m.c, 0xf59e0b, 4.8, 0.14, 0.6);
+              }
             }
           }
         }
       } else if (abilityId === 'shockwave_ward') {
-        const waveGeo = new THREE.RingGeometry(0.18, 0.28, 48);
-        waveGeo.rotateX(-Math.PI / 2);
-        const waveMat = new THREE.MeshBasicMaterial({
-          color: 0xf97316,
-          transparent: true,
-          opacity: 0.92,
-          side: THREE.DoubleSide
-        });
-        const waveMesh = new THREE.Mesh(waveGeo, waveMat);
-        waveMesh.position.set(0, BOARD_SURFACE_Y + 0.025, 0);
-        abilityVfxGroup.add(waveMesh);
-        activeAbilityPulses.push({
-          mesh: waveMesh,
-          mat: waveMat,
-          life: 1.1,
-          maxLife: 1.1,
-          baseOpacity: 0.92,
-          pulseSpeed: 1,
-          expand: true,
-          endScale: 9.0
-        });
+        if (caster) triggerPieceSkillAnim(caster, 'slam_ward', 1.0);
+        // Triple staggered expanding torus shockwaves + 8 perimeter ward-spires + amber impact burst
+        for (let wIdx = 0; wIdx < 3; wIdx++) {
+          const swMat = new THREE.MeshBasicMaterial({
+            color: wIdx === 1 ? 0xfdba74 : 0xf97316,
+            transparent: true,
+            opacity: 0.94 - wIdx * 0.14,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+          });
+          const swMesh = new THREE.Mesh(sharedSkillTorusGeo, swMat);
+          swMesh.userData.sharedGeo = true;
+          swMesh.rotation.x = Math.PI * 0.5;
+          swMesh.position.set(casterPos.x, BOARD_SURFACE_Y + 0.04 + wIdx * 0.02, casterPos.z);
+          abilityVfxGroup.add(swMesh);
+          activeAbilityPulses.push({
+            mesh: swMesh,
+            mat: swMat,
+            life: 1.05 + wIdx * 0.18,
+            maxLife: 1.05 + wIdx * 0.18,
+            baseOpacity: 0.94 - wIdx * 0.14,
+            pulseSpeed: 1,
+            expand: true,
+            endScale: 8.8 + wIdx * 1.6,
+            delay: 0.30 + wIdx * 0.10
+          });
+        }
+        const halfB = 4.0 * BOARD_SQ_SIZE + 0.06;
+        const spireCoords = [
+          [-halfB, -halfB], [0, -halfB], [halfB, -halfB],
+          [-halfB, 0], [halfB, 0],
+          [-halfB, halfB], [0, halfB], [halfB, halfB]
+        ];
+        for (const [sx, sz] of spireCoords) {
+          const spMat = new THREE.MeshBasicMaterial({
+            color: 0xfb923c,
+            transparent: true,
+            opacity: 0.78,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+          });
+          const spMesh = new THREE.Mesh(sharedSkillSpireGeo, spMat);
+          spMesh.userData.sharedGeo = true;
+          spMesh.position.set(sx, BOARD_SURFACE_Y + 0.22, sz);
+          abilityVfxGroup.add(spMesh);
+          activeAbilityPulses.push({
+            mesh: spMesh,
+            mat: spMat,
+            life: 1.85,
+            maxLife: 1.85,
+            baseOpacity: 0.78,
+            pulseSpeed: 4.5,
+            expand: false,
+            spinY: 2.2,
+            baseScale: 1,
+            scalePop: true,
+            delay: 0.32
+          });
+        }
+        impactFlashLight.color.setHex(0xf97316);
+        impactFlashLight.position.set(casterPos.x, BOARD_SURFACE_Y + 0.48, casterPos.z);
+        impactFlashLight.intensity = 6.2;
+
         for (let r = 0; r < 8; r++) {
           for (let c = 0; c < 8; c++) {
             const defenders = getPiecesAttackingSquare(r, c, actorColor, boardState);
             if (defenders.length > 0 && boardState[r][c]?.color === actorColor) {
               spawnAbilityRing(r, c, 0xf97316, 4.8, 0.13, 0.168, 3.2);
+              spawnAbilityHaloTorus(r, c, 0xfb923c, 4.8, 0.16, Math.PI * 0.5, 0.92, 2.4, 0);
             }
           }
         }
       } else if (abilityId === 'champions_surge') {
+        const ralliedPieces = [];
         for (let r = 0; r < 8; r++) {
           for (let c = 0; c < 8; c++) {
             const p = boardState[r][c];
             if (!p) continue;
             if (p.color === actorColor && (p.type === 'king' || p.type === 'queen' || p.type === 'rook')) {
+              ralliedPieces.push(p);
               spawnAbilityRing(r, c, 0xfde047, 5.2, 0.13, 0.175, 4.0);
+              spawnAbilityHaloTorus(r, c, 0xfef08a, 5.2, 0.36, Math.PI * 0.5, 1.08, 3.2, 0.6);
+              spawnAbilityCrystal(r, c, 0xfde047, 5.2, 0.48, 0.75);
             } else if (p.color === enemyColor && (p.type === 'queen' || p.type === 'rook' || p.type === 'king')) {
               const myAttackers = getPiecesAttackingSquare(r, c, actorColor, boardState);
               if (myAttackers.length > 0) {
@@ -2323,6 +2636,12 @@ export function initWizardChess() {
             }
           }
         }
+        for (const rp of ralliedPieces) {
+          triggerPieceSkillAnim(rp, 'royal_rally', 0.95);
+        }
+        impactFlashLight.color.setHex(0xfde047);
+        impactFlashLight.position.set(casterPos.x, BOARD_SURFACE_Y + 0.6, casterPos.z);
+        impactFlashLight.intensity = 5.2;
       }
     }
 
@@ -2339,6 +2658,38 @@ export function initWizardChess() {
         }
         activeGuardianShields[actorColor] = { r: clickedR, c: clickedC };
         rebuildGuardianShieldMeshes();
+        triggerPieceSkillAnim(targetPiece, 'brace_shield', 0.95);
+
+        // Geodesic Aegis activation burst & rising runic torus around shielded piece
+        const pos = boardToWorld(clickedR, clickedC);
+        const icoMat = new THREE.MeshBasicMaterial({
+          color: 0x67e8f9,
+          transparent: true,
+          opacity: 0.72,
+          wireframe: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        });
+        const icoMesh = new THREE.Mesh(sharedSkillIcoGeo, icoMat);
+        icoMesh.userData.sharedGeo = true;
+        icoMesh.position.set(pos.x, BOARD_SURFACE_Y + 0.18, pos.z);
+        abilityVfxGroup.add(icoMesh);
+        activeAbilityPulses.push({
+          mesh: icoMesh,
+          mat: icoMat,
+          life: 1.05,
+          maxLife: 1.05,
+          baseOpacity: 0.72,
+          pulseSpeed: 1,
+          expand: true,
+          endScale: 2.2,
+          spinY: 4.5
+        });
+        spawnAbilityHaloTorus(clickedR, clickedC, 0x22d3ee, 1.35, 0.24, Math.PI * 0.42, 1.18, 5.2, 1.4);
+        impactFlashLight.color.setHex(0x22d3ee);
+        impactFlashLight.position.set(pos.x, BOARD_SURFACE_Y + 0.45, pos.z);
+        impactFlashLight.intensity = 4.8;
+
         captureEnergyByColor[actorColor] = 0;
         pendingAbilityTarget = null;
         soundService.playAbilityActivate('guardian_aura');
@@ -2354,12 +2705,49 @@ export function initWizardChess() {
 
       if (abilityId === 'sentry_beacon' || targetMode === 'square') {
         clearAbilityVfx();
+        const caster = findSkillCasterPiece(actorColor);
         const pos = boardToWorld(clickedR, clickedC);
-        const pillarGeo = new THREE.CylinderGeometry(0.03, 0.08, 0.72, 16, 1, true);
+        if (caster) {
+          triggerPieceSkillAnim(caster, 'arcane_cast', 0.95, { r: clickedR, c: clickedC });
+          const cPos = boardToWorld(caster.r, caster.c);
+          const boltMat = new THREE.MeshBasicMaterial({
+            color: 0xe879f9,
+            transparent: true,
+            opacity: 0.98,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+          });
+          const boltMesh = new THREE.Mesh(sharedSkillOrbGeo, boltMat);
+          boltMesh.userData.sharedGeo = true;
+          boltMesh.position.set(cPos.x, BOARD_SURFACE_Y + 0.28, cPos.z);
+          abilityVfxGroup.add(boltMesh);
+          activeAbilityPulses.push({
+            mesh: boltMesh,
+            mat: boltMat,
+            life: 0.34,
+            maxLife: 0.34,
+            baseOpacity: 0.98,
+            pulseSpeed: 8,
+            expand: false,
+            arcFlight: {
+              fromX: cPos.x,
+              fromY: BOARD_SURFACE_Y + 0.28,
+              fromZ: cPos.z,
+              toX: pos.x,
+              toY: BOARD_SURFACE_Y + 0.24,
+              toZ: pos.z,
+              apex: 0.36
+            }
+          });
+        }
+
+        const pillarGeo = new THREE.CylinderGeometry(0.025, 0.08, 0.72, 14, 1, true);
         const pillarMat = new THREE.MeshBasicMaterial({
           color: 0xc084fc,
           transparent: true,
-          opacity: 0.65,
+          opacity: 0.62,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
           side: THREE.DoubleSide
         });
         const pillar = new THREE.Mesh(pillarGeo, pillarMat);
@@ -2370,11 +2758,22 @@ export function initWizardChess() {
           mat: pillarMat,
           life: 5.2,
           maxLife: 5.2,
-          baseOpacity: 0.65,
+          baseOpacity: 0.62,
           pulseSpeed: 3.4,
-          expand: false
+          expand: false,
+          spinY: 1.8,
+          baseScale: 1,
+          scalePop: true,
+          delay: caster ? 0.24 : 0
         });
+        spawnAbilityCrystal(clickedR, clickedC, 0xe879f9, 5.2, 0.56, 1.05);
+        spawnAbilityHaloTorus(clickedR, clickedC, 0xc084fc, 5.2, 0.32, Math.PI * 0.35, 0.95, 3.8, 0.9);
+        spawnAbilityHaloTorus(clickedR, clickedC, 0xa855f7, 5.2, 0.32, -Math.PI * 0.35, 0.78, -4.2, -0.9);
         spawnAbilityRing(clickedR, clickedC, 0xc084fc, 5.2, 0.12, 0.17, 3.8);
+        impactFlashLight.color.setHex(0xc084fc);
+        impactFlashLight.position.set(pos.x, BOARD_SURFACE_Y + 0.5, pos.z);
+        impactFlashLight.intensity = 5.0;
+
         const enemyAtks = getPiecesAttackingSquare(clickedR, clickedC, enemyColor, boardState);
         for (const th of enemyAtks) {
           spawnAbilitySightline(th.r, th.c, clickedR, clickedC, 0xf43f5e, 5.2);
@@ -7623,29 +8022,130 @@ export function initWizardChess() {
         applyCathedralLightingBlend(kingClashBlend);
       }
 
+      // Advance Caster / Piece Tactical Skill Animations
+      for (let i = activePieceSkillAnims.length - 1; i >= 0; i--) {
+        const anim = activePieceSkillAnims[i];
+        const piece = anim.piece;
+        if (!piece || !piece.mesh || isAnimatingMove || piece.r !== anim.r || piece.c !== anim.c || boardState[anim.r]?.[anim.c] !== piece) {
+          restorePieceRestPose(anim);
+          activePieceSkillAnims.splice(i, 1);
+          continue;
+        }
+        anim.elapsed += dt;
+        const t = Math.min(1, anim.elapsed / anim.duration);
+        const mesh = piece.mesh;
+        if (t >= 1) {
+          restorePieceRestPose(anim);
+          activePieceSkillAnims.splice(i, 1);
+          continue;
+        }
+
+        if (anim.style === 'radar_sweep') {
+          const lift = Math.sin(t * Math.PI) * 0.11;
+          const sweep = Math.sin(t * Math.PI * 2.0) * 0.65 * (1 - t * 0.35);
+          mesh.position.set(anim.baseX, BOARD_SURFACE_Y + lift, anim.baseZ);
+          mesh.rotation.set(0, anim.baseRotY + sweep, 0);
+        } else if (anim.style === 'glide_hop') {
+          const hop = Math.sin(t * Math.PI) * 0.13;
+          const breath = 1 + Math.sin(t * Math.PI) * 0.07;
+          mesh.position.set(anim.baseX, BOARD_SURFACE_Y + hop, anim.baseZ);
+          mesh.rotation.set(Math.sin(t * Math.PI) * 0.12, anim.baseRotY, 0);
+          mesh.scale.setScalar(BOARD_SQ_SIZE * breath);
+        } else if (anim.style === 'slam_ward') {
+          let yOff = 0;
+          let tiltX = 0;
+          let sMult = 1;
+          if (t < 0.32) {
+            const p = t / 0.32;
+            const easeOut = 1 - (1 - p) * (1 - p);
+            yOff = easeOut * 0.25;
+            tiltX = -easeOut * 0.2;
+          } else if (t < 0.42) {
+            const p = (t - 0.32) / 0.1;
+            yOff = (1 - p * p) * 0.25;
+            tiltX = -(1 - p) * 0.2;
+          } else {
+            const p = (t - 0.42) / 0.58;
+            const recoil = Math.sin(p * Math.PI) * Math.exp(-p * 3.5);
+            yOff = recoil * 0.04;
+            sMult = 1 + recoil * 0.08;
+          }
+          mesh.position.set(anim.baseX, BOARD_SURFACE_Y + yOff, anim.baseZ);
+          mesh.rotation.set(tiltX, anim.baseRotY, 0);
+          mesh.scale.setScalar(BOARD_SQ_SIZE * sMult);
+        } else if (anim.style === 'arcane_cast') {
+          const env = Math.sin(t * Math.PI);
+          const turnMix = t < 0.28 ? t / 0.28 : (t > 0.72 ? (1 - t) / 0.28 : 1);
+          const diff = ((anim.aimRotY - anim.baseRotY + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          mesh.position.set(anim.baseX, BOARD_SURFACE_Y + env * 0.11, anim.baseZ);
+          mesh.rotation.set(env * 0.2, anim.baseRotY + diff * turnMix, 0);
+        } else if (anim.style === 'royal_rally') {
+          const lift = Math.sin(t * Math.PI) * 0.15;
+          const breath = 1 + Math.sin(t * Math.PI) * 0.06;
+          mesh.position.set(anim.baseX, BOARD_SURFACE_Y + lift, anim.baseZ);
+          mesh.rotation.set(0, anim.baseRotY + Math.sin(t * Math.PI * 2) * 0.18, 0);
+          mesh.scale.setScalar(BOARD_SQ_SIZE * breath);
+        } else if (anim.style === 'brace_shield') {
+          const lift = Math.sin(t * Math.PI) * 0.18;
+          const twist = Math.sin(t * Math.PI) * 0.45;
+          const sMult = 1 + Math.sin(t * Math.PI) * 0.07;
+          mesh.position.set(anim.baseX, BOARD_SURFACE_Y + lift, anim.baseZ);
+          mesh.rotation.set(0, anim.baseRotY + twist, 0);
+          mesh.scale.setScalar(BOARD_SQ_SIZE * sMult);
+        }
+      }
+
       for (let i = activeAbilityPulses.length - 1; i >= 0; i--) {
         const ap = activeAbilityPulses[i];
+        if (ap.delay && ap.delay > 0) {
+          ap.delay -= dt;
+          if (ap.mesh) ap.mesh.visible = false;
+          continue;
+        }
+        if (ap.mesh && !ap.mesh.visible) ap.mesh.visible = true;
         ap.life -= dt;
         if (ap.life <= 0) {
           abilityVfxGroup.remove(ap.mesh);
-          ap.mesh.geometry?.dispose?.();
-          ap.mat?.dispose?.();
+          disposeAbilityMeshSafe(ap.mesh);
           activeAbilityPulses.splice(i, 1);
           continue;
         }
         const prog = 1 - ap.life / ap.maxLife;
-        if (ap.expand) {
+        if (ap.arcFlight) {
+          const f = ap.arcFlight;
+          ap.mesh.position.set(
+            f.fromX + (f.toX - f.fromX) * prog,
+            f.fromY + (f.toY - f.fromY) * prog + Math.sin(prog * Math.PI) * f.apex,
+            f.fromZ + (f.toZ - f.fromZ) * prog
+          );
+          ap.mesh.scale.setScalar(1 + Math.sin(prog * Math.PI) * 0.45);
+          ap.mat.opacity = prog > 0.85 ? ((1 - prog) / 0.15) * ap.baseOpacity : ap.baseOpacity;
+        } else if (ap.expand) {
           ap.mesh.scale.setScalar(1 + prog * (ap.endScale || 7.5));
           ap.mat.opacity = Math.max(0, (1 - prog) * ap.baseOpacity);
+          if (ap.spinY) ap.mesh.rotation.y += dt * ap.spinY;
         } else {
           const fade = ap.life < 0.7 ? ap.life / 0.7 : 1;
           ap.mat.opacity = ap.baseOpacity * (0.72 + 0.28 * Math.sin(elapsedTotal * ap.pulseSpeed)) * fade;
+          if (ap.spinY) ap.mesh.rotation.y += dt * ap.spinY;
+          if (ap.spinX) ap.mesh.rotation.x += dt * ap.spinX;
+          if (ap.bobAmp && typeof ap.baseY === 'number') {
+            ap.mesh.position.y = ap.baseY + Math.sin(elapsedTotal * (ap.bobSpeed || 3.5)) * ap.bobAmp;
+          }
+          if (ap.scalePop) {
+            const elapsed = ap.maxLife - ap.life;
+            const pop = elapsed < 0.22 ? 0.18 + 0.82 * Math.sin((elapsed / 0.22) * (Math.PI * 0.5)) : 1;
+            ap.mesh.scale.setScalar((ap.baseScale || 1) * pop);
+          }
         }
       }
 
       for (let i = 0; i < guardianDomeGroup.children.length; i++) {
         const dome = guardianDomeGroup.children[i];
         dome.rotation.y += dt * 1.15;
+        if (dome.children[2]) {
+          dome.children[2].rotation.z += dt * 1.85;
+        }
         const pulse = 1 + Math.sin(elapsedTotal * 3.8 + i) * 0.04;
         dome.scale.setScalar(pulse);
       }
@@ -7653,6 +8153,7 @@ export function initWizardChess() {
       if (
         isAnimatingMove ||
         activeMoveTweens.length > 0 ||
+        activePieceSkillAnims.length > 0 ||
         shatterDebris.length > 0 ||
         moveTrailSparks.length > 0 ||
         captureLightningBolts.length > 0 ||

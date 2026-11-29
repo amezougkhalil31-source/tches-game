@@ -2,8 +2,8 @@
   "name": "Chess Royale: Elite Tactics",
   "short_name": "Chess Royale",
   "description": "Interactive 3D Gothic Cathedral Chess Royale: Elite Tactics with sculpted stone pieces, cinematic melee captures, stone shatter physics, and real-time online 1v1 duels.",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#080a0f",
@@ -11,7 +11,7 @@
   "categories": ["games", "board"],
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

@@ -31,7 +31,9 @@ import {
 
 export default function App() {
   const isAdminRoute =
-    typeof window !== 'undefined' && /^\/admin\/?$/i.test(window.location.pathname);
+    typeof window !== 'undefined' &&
+    (/\/admin\/?$/i.test(window.location.pathname) ||
+      new URLSearchParams(window.location.search).get('admin') === '1');
 
   if (isAdminRoute) {
     return <AdminConsole />;

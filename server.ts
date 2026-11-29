@@ -3239,20 +3239,20 @@ async function startServer() {
       (!runningViaTsx && process.env.npm_lifecycle_event !== 'dev'));
 
   if (isProd) {
-    app.use(
-      express.static(distDir, {
-        etag: true,
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-            res.setHeader('Pragma', 'no-cache');
-            res.setHeader('Expires', '0');
-          } else {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          }
+    const staticMiddleware = express.static(distDir, {
+      etag: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         }
-      })
-    );
+      }
+    });
+    app.use('/tches-game', staticMiddleware);
+    app.use(staticMiddleware);
     app.use((req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ ok: false, error: 'API route not found' });
@@ -3265,6 +3265,7 @@ async function startServer() {
     const { createServer: createViteServer } = await import('vite');
     const server = http.createServer(app);
     const vite = await createViteServer({
+      base: '/',
       server: {
         middlewareMode: true,
         hmr: false,

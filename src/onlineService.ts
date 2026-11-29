@@ -1216,6 +1216,16 @@ class OnlineService {
     void this.fetchGlobalDirectory();
   }
 
+  private isStaticHost(): boolean {
+    if (typeof window === 'undefined') return false;
+    const h = window.location.hostname || '';
+    return (
+      h.includes('github.io') ||
+      h.includes('zipline') ||
+      window.location.protocol === 'file:'
+    );
+  }
+
   private async fetchWithTimeout(
     input: RequestInfo | URL,
     init: RequestInit = {},
@@ -1748,7 +1758,7 @@ class OnlineService {
       };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
         const res = await this.fetchWithTimeout('/api/auth/register', {
           method: 'POST',
@@ -1865,7 +1875,7 @@ class OnlineService {
       };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
         const res = await this.fetchWithTimeout('/api/auth/login', {
           method: 'POST',
@@ -1940,7 +1950,7 @@ class OnlineService {
   }
 
   public async resumeSessionAsync(): Promise<UserAccount | null> {
-    if (typeof fetch !== 'function') return this.currentUser;
+    if (typeof fetch !== 'function' || this.isStaticHost()) return this.currentUser;
     try {
       let sessionToken = '';
       try {
@@ -2176,7 +2186,7 @@ class OnlineService {
     piecesCaptured: number,
     matchId: string
   ) {
-    if (!this.currentUser || typeof fetch !== 'function') return;
+    if (!this.currentUser || typeof fetch !== 'function' || this.isStaticHost()) return;
     try {
       const res = await this.fetchWithTimeout('/api/match/record-local', {
         method: 'POST',
@@ -2203,7 +2213,7 @@ class OnlineService {
   public async awardRewardedAdAsync(): Promise<{ ok: boolean; amount: number; user?: UserAccount }> {
     const fallbackAmount = this.liveConfig.rewardedAdShards || 50;
     if (!this.currentUser) return { ok: false, amount: 0 };
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
         const res = await fetch('/api/players/reward-ad', {
           method: 'POST',
@@ -2304,7 +2314,7 @@ class OnlineService {
   }
 
   public async checkAppVersion(): Promise<AppVersionUpdateInfo | null> {
-    if (typeof fetch !== 'function') return null;
+    if (typeof fetch !== 'function' || this.isStaticHost()) return null;
     try {
       const res = await this.fetchWithTimeout(`/api/version?t=${Date.now()}`, {
         cache: 'no-store'
@@ -2393,7 +2403,7 @@ class OnlineService {
   }
 
   public async fetchLiveConfig(): Promise<LiveGameConfig> {
-    if (typeof fetch !== 'function') return this.liveConfig;
+    if (typeof fetch !== 'function' || this.isStaticHost()) return this.liveConfig;
     try {
       const res = await fetch(`/api/config/live?t=${Date.now()}`, { cache: 'no-store' });
       if (res.ok) {
@@ -2440,7 +2450,7 @@ class OnlineService {
       };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
         const res = await this.fetchWithTimeout('/api/store/purchase', {
@@ -2473,7 +2483,7 @@ class OnlineService {
         });
         return { ok: true, user: this.currentUser || undefined };
       } catch {
-        return { ok: false, error: 'Server connection error during purchase.' };
+        return this.buyConsumable(kind);
       } finally {
         this.inFlightKeys.delete(lockKey);
       }
@@ -2517,7 +2527,7 @@ class OnlineService {
     if (this.inFlightKeys.has(lockKey)) {
       return { ok: false, error: 'Crate opening already in progress.' };
     }
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
         const res = await this.fetchWithTimeout('/api/store/crate', {
@@ -2553,7 +2563,7 @@ class OnlineService {
     if (!this.currentUser) return { ok: false, error: 'Sign in required.' };
     const lockKey = `quest:${questId}`;
     if (this.inFlightKeys.has(lockKey)) return { ok: false, error: 'Claim already in progress.' };
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
         const res = await this.fetchWithTimeout('/api/quests/claim', {
@@ -2598,7 +2608,7 @@ class OnlineService {
       };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
         const res = await this.fetchWithTimeout('/api/auth/rename', {
           method: 'POST',
@@ -2778,7 +2788,7 @@ class OnlineService {
       return { ok: false, error: 'Purchase already in progress.' };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
         const res = await this.fetchWithTimeout('/api/store/purchase', {
@@ -3031,7 +3041,7 @@ class OnlineService {
     };
     this.broadcast('presence_ping', payload);
     this.updatePresence(payload);
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       void fetch('/api/presence/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3045,7 +3055,7 @@ class OnlineService {
     const playerId = this.currentUser.playerId;
     this.broadcast('presence_leave', { playerId });
     this.removePresence(playerId);
-    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    if (!this.isStaticHost() && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
       try {
         const blob = new Blob([JSON.stringify({ playerId })], { type: 'application/json' });
         navigator.sendBeacon('/api/presence/leave', blob);
@@ -3180,7 +3190,7 @@ class OnlineService {
   }
 
   public async fetchGlobalDirectory(): Promise<UserAccount[]> {
-    if (typeof fetch !== 'function') return this.getGlobalDirectory();
+    if (typeof fetch !== 'function' || this.isStaticHost()) return this.getGlobalDirectory();
     try {
       const res = await fetch('/api/players/directory');
       if (!res.ok) return this.getGlobalDirectory();
@@ -3212,7 +3222,7 @@ class OnlineService {
     incoming: ChallengeRequest[];
     outgoing: ChallengeRequest[];
   }> {
-    if (!this.currentUser || typeof fetch !== 'function') {
+    if (!this.currentUser || typeof fetch !== 'function' || this.isStaticHost()) {
       return { incoming: this.inboxIncoming, outgoing: this.inboxOutgoing };
     }
     try {
@@ -3294,7 +3304,7 @@ class OnlineService {
       return { ok: false, error: 'Challenge already sending.' };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
         const res = await this.fetchWithTimeout('/api/challenges/send', {
@@ -3374,7 +3384,7 @@ class OnlineService {
       return { ok: false, error: 'Already accepting duel.' };
     }
 
-    if (typeof fetch === 'function') {
+    if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
         const res = await this.fetchWithTimeout('/api/challenges/respond', {
@@ -3679,7 +3689,7 @@ class OnlineService {
     accInput?: UserAccount | null
   ): Promise<{ pendingGifts: GiftBatch[] }> {
     const target = accInput || this.currentUser;
-    if (!target || typeof window === 'undefined' || typeof fetch !== 'function') {
+    if (!target || typeof window === 'undefined' || typeof fetch !== 'function' || this.isStaticHost()) {
       return { pendingGifts: [] };
     }
     try {
@@ -3810,7 +3820,7 @@ class OnlineService {
   }
 
   private initServerEvents() {
-    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined' || this.isStaticHost()) return;
     try {
       const es = new EventSource('/api/events');
       this.serverEventSource = es;

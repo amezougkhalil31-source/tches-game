@@ -423,8 +423,8 @@ test('Hidden /admin Console, Secure Scrypt/HMAC Auth, Pinned #1 Admin, (+) Gift 
   const serverTs = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf-8');
   const envExample = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf-8');
 
-  // 1. 100% Hidden Admin Access via /admin only
-  assert.ok(appTsx.includes('/^\\/admin\\/?$/i.test(window.location.pathname)'), 'App.tsx must route strictly on /admin pathname');
+  // 1. 100% Hidden Admin Access via /admin or /tches-game/admin
+  assert.ok(appTsx.includes('/\\/admin\\/?$/i.test(window.location.pathname)'), 'App.tsx must route strictly on /admin pathname');
   const gameSection = appTsx.split('function WizardChessGame()')[1] || '';
   assert.ok(!gameSection.includes('AdminConsole'), 'Game UI must never render AdminConsole');
   assert.ok(!gameSection.includes('/admin'), 'Game UI must contain zero links or hints to /admin');
@@ -889,6 +889,35 @@ test('Lifetime Atomic Persistence, Flexible Passwords, Top 1000 Champions + Glob
   assert.ok(engineJs.includes("addEventListener('webglcontextrestored'"), 'Engine must recover smoothly on WebGL context restore');
   assert.ok(engineJs.includes("addEventListener('visibilitychange'"), 'Engine must drain delta & resync viewport on visibilitychange');
   assert.ok(cssText.includes('content-visibility: auto'), 'styles.css must optimize long Champions/directory scrolling');
+});
+
+test('GitHub Pages /tches-game/ subpath safety, static-host API guards, and 6 distinct 3D Tactical Skill animations', () => {
+  const viteConfig = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf-8');
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf-8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/manifest.webmanifest'), 'utf-8'));
+  const nojekyllPath = path.join(ROOT, 'public/.nojekyll');
+  const serviceTs = fs.readFileSync(path.join(ROOT, 'src/onlineService.ts'), 'utf-8');
+  const engineJs = fs.readFileSync(path.join(ROOT, 'src/wizardChessEngine.js'), 'utf-8');
+
+  // 1. GitHub Pages /tches-game/ subpath & relative asset paths
+  assert.ok(viteConfig.includes("base: '/tches-game/'"), 'vite.config.ts must configure base: /tches-game/ for GitHub Pages');
+  assert.ok(indexHtml.includes('href="./icon.svg"'), 'index.html must use relative ./icon.svg');
+  assert.ok(indexHtml.includes('href="./manifest.webmanifest"'), 'index.html must use relative ./manifest.webmanifest');
+  assert.ok(indexHtml.includes('src="./src/main.tsx"'), 'index.html must use relative ./src/main.tsx');
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
+  assert.ok(fs.existsSync(nojekyllPath), 'public/.nojekyll must exist for GitHub Pages');
+  assert.ok(engineJs.includes('import.meta.env.BASE_URL'), 'wizardChessEngine.js must resolve GLB assets via import.meta.env.BASE_URL');
+  assert.ok(serviceTs.includes('isStaticHost()'), 'onlineService.ts must guard server endpoints with isStaticHost()');
+
+  // 2. 6 Distinct, Optimized 3D Tactical Skill Piece Animations & Shared Geometries
+  assert.ok(engineJs.includes('activePieceSkillAnims'), 'Engine must track activePieceSkillAnims');
+  assert.ok(engineJs.includes('triggerPieceSkillAnim('), 'Engine must trigger distinct piece caster motions per skill');
+  assert.ok(engineJs.includes('sharedSkillTorusGeo'), 'Engine must reuse pre-allocated sharedSkillTorusGeo');
+  assert.ok(engineJs.includes('sharedSkillOctaGeo'), 'Engine must reuse pre-allocated sharedSkillOctaGeo');
+  for (const style of ['radar_sweep', 'glide_hop', 'slam_ward', 'arcane_cast', 'royal_rally', 'brace_shield']) {
+    assert.ok(engineJs.includes(`'${style}'`), `Engine missing distinct piece animation style: ${style}`);
+  }
 });
 
 
