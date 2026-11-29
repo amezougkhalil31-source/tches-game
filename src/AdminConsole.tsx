@@ -22,6 +22,11 @@ import {
   type PurchaseLogEntry,
   type AdminBroadcastAlert
 } from './onlineService';
+import {
+  buildApiUrl,
+  getExternalApiBase,
+  hasLiveCrossDeviceBackend
+} from './backendConfig';
 
 interface AdminPlayerRecord {
   playerId: string;
@@ -172,9 +177,14 @@ export default function AdminConsole() {
   }, []);
 
   const fetchStatus = useCallback(async () => {
+    if (!hasLiveCrossDeviceBackend()) {
+      setStatusLoading(false);
+      setAuthError('Live Admin Server not linked (configure VITE_API_BASE_URL for GitHub Pages).');
+      return;
+    }
     setStatusLoading(true);
     try {
-      const res = await fetch('/api/admin/status');
+      const res = await fetch(buildApiUrl('/api/admin/status'));
       const data = (await res.json()) as AdminStatusResponse;
       setConfigured(Boolean(data.configured));
       setEnvManaged(Boolean(data.envManaged));
@@ -191,7 +201,7 @@ export default function AdminConsole() {
 
   const fetchDirectory = useCallback(async (activeToken: string) => {
     try {
-      const res = await fetch('/api/admin/players', {
+      const res = await fetch(buildApiUrl('/api/admin/players'), {
         headers: { Authorization: `Bearer ${activeToken}` }
       });
       if (res.status === 401) {
@@ -291,7 +301,8 @@ export default function AdminConsole() {
 
     const connect = () => {
       if (!active) return;
-      const source = new EventSource('/api/events');
+      const sseBase = getExternalApiBase();
+      const source = sseBase ? new EventSource(`${sseBase}/api/events`) : new EventSource('/api/events');
       es = source;
       source.addEventListener('players_updated', refresh);
       source.addEventListener('presence_updated', refresh);
@@ -346,7 +357,7 @@ export default function AdminConsole() {
 
     const endpoint = !configured && !envManaged ? '/api/admin/claim' : '/api/admin/login';
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(buildApiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -555,7 +566,7 @@ export default function AdminConsole() {
           }
         }
       }
-      const res = await fetch('/api/admin/config', {
+      const res = await fetch(buildApiUrl('/api/admin/config'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -609,7 +620,7 @@ export default function AdminConsole() {
     if (!token || publishBusy) return;
     setPublishBusy(true);
     try {
-      const res = await fetch('/api/admin/publish-update', {
+      const res = await fetch(buildApiUrl('/api/admin/publish-update'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -689,7 +700,7 @@ export default function AdminConsole() {
 
     setGiftSubmitting(true);
     try {
-      const res = await fetch('/api/admin/gift', {
+      const res = await fetch(buildApiUrl('/api/admin/gift'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -728,7 +739,7 @@ export default function AdminConsole() {
     }
     setBroadcastBusy(true);
     try {
-      const res = await fetch('/api/admin/broadcast', {
+      const res = await fetch(buildApiUrl('/api/admin/broadcast'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -771,7 +782,7 @@ export default function AdminConsole() {
     const nextBanned = !banTarget.isBanned;
     setBanBusy(true);
     try {
-      const res = await fetch('/api/admin/ban', {
+      const res = await fetch(buildApiUrl('/api/admin/ban'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -819,7 +830,7 @@ export default function AdminConsole() {
     setManageError(null);
     setManageBusy(true);
     try {
-      const res = await fetch('/api/admin/player-manage', {
+      const res = await fetch(buildApiUrl('/api/admin/player-manage'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

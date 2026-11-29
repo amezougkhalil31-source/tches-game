@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { soundService } from './soundService.js';
+import { getExternalApiBase } from './backendConfig';
 import {
   PIECE_VALUES as RULE_PIECE_VALUES,
   hasKingOnBoard,
@@ -61,7 +62,13 @@ export function initWizardChess() {
       const h = container && container.clientHeight > 0 ? container.clientHeight : window.innerHeight;
       return { w: Math.max(1, w), h: Math.max(1, h) };
     };
-    const getOptimalPixelRatio = () => Math.min(window.devicePixelRatio || 1, 2);
+    const getOptimalPixelRatio = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const isMobileViewport =
+        window.innerWidth <= 768 ||
+        (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+      return Math.min(dpr, isMobileViewport ? 1.5 : 2);
+    };
     const initialViewport = getViewportDimensions();
     renderer.setPixelRatio(getOptimalPixelRatio());
     renderer.setSize(initialViewport.w, initialViewport.h, false);
@@ -1729,10 +1736,9 @@ export function initWizardChess() {
       });
       const charredEmberLogsShader = createCharredEmberLogsShader();
 
-      // 1. Load Native Full-Height Cathedral Environment (shifted by z = -0.65 so the Obsidian Altar is centered at 0, 0.7215, 0)
+      // 1 & 2. Load Cathedral Environment and all 6 Chess Piece Models in parallel for fast startup on Mobile & PC
       const maxAniso = renderer.capabilities.getMaxAnisotropy() || 8;
-      await new Promise((resolve) => {
-        loadGltfModel('option8_cathedral').then(
+      const cathedralPromise = loadGltfModel('option8_cathedral').then(
           (gltf) => {
             const cathedralRoot = gltf.scene;
             cathedralRoot.position.set(0, 0, -0.65);
@@ -1878,50 +1884,44 @@ export function initWizardChess() {
             scene.add(cathedralRoot);
 
             bumpProgress('Cathedral Architecture Loaded...');
-            resolve();
           },
           (err) => {
             console.warn('Cathedral GLB load warning:', err);
             bumpProgress('Cathedral Loaded');
-            resolve();
           }
         );
-      });
 
-      // 2. Load 6 Sculpted & Rigged Chess Piece Models (shared between White & Black with PBR materials)
-      for (const type of PIECE_TYPES) {
-        await new Promise((resolve) => {
-          loadGltfModel(`${type}_white`).then(
-            (gltf) => {
-              const toRemove = [];
-              gltf.scene.traverse((child) => {
-                const nm = child.name || '';
-                if (nm.includes('Icosphere') || nm.includes('glTF_not_exported')) {
-                  child.visible = false;
-                  toRemove.push(child);
-                }
-              });
-              for (const rem of toRemove) {
-                if (rem.parent) rem.parent.remove(rem);
+      const piecePromises = PIECE_TYPES.map((type) =>
+        loadGltfModel(`${type}_white`).then(
+          (gltf) => {
+            const toRemove = [];
+            gltf.scene.traverse((child) => {
+              const nm = child.name || '';
+              if (nm.includes('Icosphere') || nm.includes('glTF_not_exported')) {
+                child.visible = false;
+                toRemove.push(child);
               }
-
-              const tpl = {
-                scene: gltf.scene,
-                animations: gltf.animations || []
-              };
-              pieceTemplates[`${type}_w`] = tpl;
-              pieceTemplates[`${type}_b`] = tpl;
-              bumpProgress(`Summoned ${type.toUpperCase()} Statue...`);
-              resolve();
-            },
-            (err) => {
-              console.warn(`Piece load warning (${type}):`, err);
-              bumpProgress(`Loaded ${type}`);
-              resolve();
+            });
+            for (const rem of toRemove) {
+              if (rem.parent) rem.parent.remove(rem);
             }
-          );
-        });
-      }
+
+            const tpl = {
+              scene: gltf.scene,
+              animations: gltf.animations || []
+            };
+            pieceTemplates[`${type}_w`] = tpl;
+            pieceTemplates[`${type}_b`] = tpl;
+            bumpProgress(`Summoned ${type.toUpperCase()} Statue...`);
+          },
+          (err) => {
+            console.warn(`Piece load warning (${type}):`, err);
+            bumpProgress(`Loaded ${type}`);
+          }
+        )
+      );
+
+      await Promise.all([cathedralPromise, ...piecePromises]);
 
       } finally {
         assetsLoaded = true;
@@ -6381,7 +6381,7 @@ export function initWizardChess() {
     // =========================================================================
     // Multiplayer Room Synchronization (Same-Origin API + Static Site Fallback)
     // =========================================================================
-    const CLOUD_MP_API_BASE = '';
+    const CLOUD_MP_API_BASE = getExternalApiBase();
     const isStaticHost =
       window.location.hostname.includes('zipline') ||
       window.location.hostname.includes('github.io') ||

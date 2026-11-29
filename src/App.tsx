@@ -232,7 +232,13 @@ function WizardChessGame() {
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
-    initWizardChess();
+    try {
+      initWizardChess();
+    } catch (err) {
+      console.error('3D Engine initialization error:', err);
+      document.getElementById('loading-overlay')?.classList.add('hidden');
+      showToast('⚠️ 3D graphics initialization warning — please reload if board is missing.');
+    }
     const user = onlineService.getCurrentUser();
     const win = window as unknown as {
       wizardChess?: {
@@ -242,15 +248,18 @@ function WizardChessGame() {
     };
     applyUserVisualsToEngine(user);
     win.wizardChess?.setLiveMatchSettings?.(onlineService.getLiveConfig());
-    void onlineService.checkAppVersion();
-    void onlineService.resumeSessionAsync().then((resumedUser) => {
-      if (resumedUser) {
-        setCurrentUser(resumedUser);
-        setAuthModalOpen(false);
-        applyUserVisualsToEngine(resumedUser);
-      }
-      setOnlinePresenceTick((tick) => tick + 1);
-    });
+    void onlineService.checkAppVersion().catch(() => null);
+    void onlineService
+      .resumeSessionAsync()
+      .then((resumedUser) => {
+        if (resumedUser) {
+          setCurrentUser(resumedUser);
+          setAuthModalOpen(false);
+          applyUserVisualsToEngine(resumedUser);
+        }
+        setOnlinePresenceTick((tick) => tick + 1);
+      })
+      .catch(() => {});
     if (user && win.wizardChess?.resumeOnlineMatch) {
       setTimeout(() => {
         const resumed = win.wizardChess?.resumeOnlineMatch?.();
@@ -1304,6 +1313,23 @@ function WizardChessGame() {
 
             {authError && <div className="auth-error-banner">{authError}</div>}
 
+            {!onlineService.isCrossDeviceBackendConnected() && (
+              <div
+                style={{
+                  fontSize: '0.76rem',
+                  color: '#cbd5e1',
+                  background: 'rgba(148, 163, 184, 0.1)',
+                  border: '1px solid rgba(148, 163, 184, 0.28)',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                  marginBottom: 12,
+                  lineHeight: 1.45
+                }}
+              >
+                ℹ️ {t.staticLocalOnlyHint}
+              </div>
+            )}
+
             <form onSubmit={handleAuthSubmit}>
               <div className="auth-input-group">
                 <label className="auth-label" htmlFor="input-auth-username">
@@ -1315,6 +1341,7 @@ function WizardChessGame() {
                     type="text"
                     className="auth-input"
                     placeholder="e.g. Grandmaster_Galahad"
+                    autoComplete="username"
                     value={authUsername}
                     onChange={(e) => setAuthUsername(e.target.value)}
                     required
@@ -1335,6 +1362,7 @@ function WizardChessGame() {
                     type={authShowPassword ? 'text' : 'password'}
                     className="auth-input"
                     placeholder="••••••••"
+                    autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
                     required
@@ -1352,8 +1380,12 @@ function WizardChessGame() {
                 </div>
               </div>
 
-              <button type="submit" className="auth-submit-btn">
-                {authMode === 'register' ? t.authRegisterBtn : t.authSignInBtn}
+              <button type="submit" className="auth-submit-btn" disabled={authSubmitting}>
+                {authSubmitting
+                  ? '✦ ...'
+                  : authMode === 'register'
+                  ? t.authRegisterBtn
+                  : t.authSignInBtn}
               </button>
             </form>
           </div>

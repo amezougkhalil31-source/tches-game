@@ -271,6 +271,7 @@ export interface TranslationDict {
   authWelcomeBack: string;
   leaderboardTop1000Note: string;
   noMatchingPlayersFound: string;
+  staticLocalOnlyHint: string;
 }
 
 export const TRANSLATIONS: Record<AppLang, TranslationDict> = {
@@ -507,7 +508,8 @@ export const TRANSLATIONS: Record<AppLang, TranslationDict> = {
     authWelcomeNew: 'Welcome to Sanctum',
     authWelcomeBack: 'Welcome back & account restored',
     leaderboardTop1000Note: 'Showing Top 1,000 Champions worldwide · Use Search in Play Online to find any player by Name or ID',
-    noMatchingPlayersFound: 'No registered player matches that Username or ID.'
+    noMatchingPlayersFound: 'No registered player matches that Username or ID.',
+    staticLocalOnlyHint: 'Running in Static Hosting mode (this browser only). Link VITE_API_BASE_URL to enable cross-device accounts & global online duels.'
   },
   ar: {
     dir: 'rtl',
@@ -742,7 +744,8 @@ export const TRANSLATIONS: Record<AppLang, TranslationDict> = {
     authWelcomeNew: 'مرحباً بك في Sanctum',
     authWelcomeBack: 'أهلاً بعودتك — تم استرجاع حسابك بالكامل',
     leaderboardTop1000Note: 'يعرض أفضل 1,000 بطل عالمياً · يمكنك البحث عن أي لاعب بالاسم أو الـ ID في قائمة الأونلاين',
-    noMatchingPlayersFound: 'لا يوجد أي لاعب مسجل يطابق هذا الاسم أو رقم الـ ID.'
+    noMatchingPlayersFound: 'لا يوجد أي لاعب مسجل يطابق هذا الاسم أو رقم الـ ID.',
+    staticLocalOnlyHint: 'اللعبة تعمل حالياً كاستضافة ثابتة (على هذا الجهاز فقط). لربط المزامنة ومنع تكرار الأسماء بين الأجهزة اربط الخادم الخارجي عبر VITE_API_BASE_URL.'
   },
   fr: {
     dir: 'ltr',
@@ -977,6 +980,7 @@ export const TRANSLATIONS: Record<AppLang, TranslationDict> = {
     authWelcomeNew: 'Bienvenue au Sanctum',
     authWelcomeBack: 'Bon retour — compte entièrement restauré',
     leaderboardTop1000Note: 'Top 1 000 Champions mondiaux · Recherchez n’importe quel joueur par Nom ou ID dans Jouer en Ligne',
-    noMatchingPlayersFound: 'Aucun joueur inscrit ne correspond à ce Nom ou cet ID.'
+    noMatchingPlayersFound: 'Aucun joueur inscrit ne correspond à ce Nom ou cet ID.',
+    staticLocalOnlyHint: 'Mode hébergement statique (cet appareil uniquement). Liez VITE_API_BASE_URL pour synchroniser les comptes entre appareils.'
   }
 };

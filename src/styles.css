@@ -25,6 +25,14 @@ select {
   touch-action: auto;
 }
 
+button,
+[role="button"],
+.hud-btn,
+.mode-card {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html, body, #root {
   width: 100%;
   height: 100vh;

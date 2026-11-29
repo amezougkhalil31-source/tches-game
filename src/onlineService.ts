@@ -2,6 +2,11 @@
 // Chess Royale: Elite Tactics — Online Multiplayer & Persistent Account Service
 // Genuine Registered Players (Global Server DB + Real-Time Presence + Escrow)
 // =============================================================================
+import {
+  buildApiUrl,
+  getExternalApiBase,
+  hasLiveCrossDeviceBackend
+} from './backendConfig';
 
 export interface MatchHistoryEntry {
   id: string;
@@ -1217,13 +1222,15 @@ class OnlineService {
   }
 
   private isStaticHost(): boolean {
-    if (typeof window === 'undefined') return false;
-    const h = window.location.hostname || '';
-    return (
-      h.includes('github.io') ||
-      h.includes('zipline') ||
-      window.location.protocol === 'file:'
-    );
+    return !hasLiveCrossDeviceBackend();
+  }
+
+  public isCrossDeviceBackendConnected(): boolean {
+    return hasLiveCrossDeviceBackend();
+  }
+
+  public getBackendBaseUrl(): string {
+    return getExternalApiBase();
   }
 
   private async fetchWithTimeout(
@@ -1760,7 +1767,7 @@ class OnlineService {
 
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
-        const res = await this.fetchWithTimeout('/api/auth/register', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/auth/register'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password })
@@ -1877,7 +1884,7 @@ class OnlineService {
 
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
-        const res = await this.fetchWithTimeout('/api/auth/login', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/auth/login'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password })
@@ -1962,7 +1969,7 @@ class OnlineService {
         await this.fetchGlobalDirectory();
         return null;
       }
-      const res = await fetch('/api/auth/resume', {
+      const res = await fetch(buildApiUrl('/api/auth/resume'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2188,7 +2195,7 @@ class OnlineService {
   ) {
     if (!this.currentUser || typeof fetch !== 'function' || this.isStaticHost()) return;
     try {
-      const res = await this.fetchWithTimeout('/api/match/record-local', {
+      const res = await this.fetchWithTimeout(buildApiUrl('/api/match/record-local'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2215,7 +2222,7 @@ class OnlineService {
     if (!this.currentUser) return { ok: false, amount: 0 };
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
-        const res = await fetch('/api/players/reward-ad', {
+        const res = await fetch(buildApiUrl('/api/players/reward-ad'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ playerId: this.currentUser.playerId })
@@ -2316,7 +2323,7 @@ class OnlineService {
   public async checkAppVersion(): Promise<AppVersionUpdateInfo | null> {
     if (typeof fetch !== 'function' || this.isStaticHost()) return null;
     try {
-      const res = await this.fetchWithTimeout(`/api/version?t=${Date.now()}`, {
+      const res = await this.fetchWithTimeout(buildApiUrl(`/api/version?t=${Date.now()}`), {
         cache: 'no-store'
       });
       if (!res.ok) return null;
@@ -2374,10 +2381,10 @@ class OnlineService {
       target?: { r: number; c: number } | null;
     }
   ): Promise<boolean> {
-    if (!roomCode || typeof fetch !== 'function') return false;
+    if (!roomCode || typeof fetch !== 'function' || this.isStaticHost()) return false;
     try {
       const res = await this.fetchWithTimeout(
-        `/api/rooms/${encodeURIComponent(roomCode)}/ability`,
+        buildApiUrl(`/api/rooms/${encodeURIComponent(roomCode)}/ability`),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2405,7 +2412,7 @@ class OnlineService {
   public async fetchLiveConfig(): Promise<LiveGameConfig> {
     if (typeof fetch !== 'function' || this.isStaticHost()) return this.liveConfig;
     try {
-      const res = await fetch(`/api/config/live?t=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetch(buildApiUrl(`/api/config/live?t=${Date.now()}`), { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as {
           ok?: boolean;
@@ -2453,7 +2460,7 @@ class OnlineService {
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
-        const res = await this.fetchWithTimeout('/api/store/purchase', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/store/purchase'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2530,7 +2537,7 @@ class OnlineService {
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
-        const res = await this.fetchWithTimeout('/api/store/crate', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/store/crate'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ playerId: this.currentUser.playerId, tier })
@@ -2566,7 +2573,7 @@ class OnlineService {
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
-        const res = await this.fetchWithTimeout('/api/quests/claim', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/quests/claim'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ playerId: this.currentUser.playerId, questId })
@@ -2610,7 +2617,7 @@ class OnlineService {
 
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       try {
-        const res = await this.fetchWithTimeout('/api/auth/rename', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/auth/rename'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2791,7 +2798,7 @@ class OnlineService {
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
-        const res = await this.fetchWithTimeout('/api/store/purchase', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/store/purchase'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3042,7 +3049,7 @@ class OnlineService {
     this.broadcast('presence_ping', payload);
     this.updatePresence(payload);
     if (typeof fetch === 'function' && !this.isStaticHost()) {
-      void fetch('/api/presence/ping', {
+      void fetch(buildApiUrl('/api/presence/ping'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ playerId: this.currentUser.playerId })
@@ -3058,7 +3065,7 @@ class OnlineService {
     if (!this.isStaticHost() && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
       try {
         const blob = new Blob([JSON.stringify({ playerId })], { type: 'application/json' });
-        navigator.sendBeacon('/api/presence/leave', blob);
+        navigator.sendBeacon(buildApiUrl('/api/presence/leave'), blob);
       } catch {
         // ignore
       }
@@ -3192,7 +3199,7 @@ class OnlineService {
   public async fetchGlobalDirectory(): Promise<UserAccount[]> {
     if (typeof fetch !== 'function' || this.isStaticHost()) return this.getGlobalDirectory();
     try {
-      const res = await fetch('/api/players/directory');
+      const res = await fetch(buildApiUrl('/api/players/directory'));
       if (!res.ok) return this.getGlobalDirectory();
       const data = (await res.json()) as {
         ok?: boolean;
@@ -3227,7 +3234,7 @@ class OnlineService {
     }
     try {
       const res = await fetch(
-        `/api/challenges/inbox?playerId=${encodeURIComponent(this.currentUser.playerId)}`
+        buildApiUrl(`/api/challenges/inbox?playerId=${encodeURIComponent(this.currentUser.playerId)}`)
       );
       if (res.ok) {
         const data = (await res.json()) as {
@@ -3307,7 +3314,7 @@ class OnlineService {
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
-        const res = await this.fetchWithTimeout('/api/challenges/send', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/challenges/send'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3387,7 +3394,7 @@ class OnlineService {
     if (typeof fetch === 'function' && !this.isStaticHost()) {
       this.inFlightKeys.add(lockKey);
       try {
-        const res = await this.fetchWithTimeout('/api/challenges/respond', {
+        const res = await this.fetchWithTimeout(buildApiUrl('/api/challenges/respond'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -3440,8 +3447,8 @@ class OnlineService {
     } catch {
       // ignore
     }
-    if (this.currentUser && typeof fetch === 'function') {
-      void fetch('/api/challenges/respond', {
+    if (this.currentUser && typeof fetch === 'function' && !this.isStaticHost()) {
+      void fetch(buildApiUrl('/api/challenges/respond'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3466,8 +3473,8 @@ class OnlineService {
     } catch {
       // ignore
     }
-    if (this.currentUser && typeof fetch === 'function') {
-      void fetch('/api/challenges/respond', {
+    if (this.currentUser && typeof fetch === 'function' && !this.isStaticHost()) {
+      void fetch(buildApiUrl('/api/challenges/respond'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3736,7 +3743,7 @@ class OnlineService {
         createdAt: target.createdAt || Date.now()
       };
 
-      const res = await fetch('/api/players/sync', {
+      const res = await fetch(buildApiUrl('/api/players/sync'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -3786,9 +3793,9 @@ class OnlineService {
     if (!this.currentUser || batchIds.length === 0) return false;
     this.markGiftsLocallyAcked(batchIds);
     this.notify('pending_gifts', []);
-    if (typeof fetch !== 'function') return true;
+    if (typeof fetch !== 'function' || this.isStaticHost()) return true;
     try {
-      const res = await fetch('/api/gifts/ack', {
+      const res = await fetch(buildApiUrl('/api/gifts/ack'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3822,7 +3829,7 @@ class OnlineService {
   private initServerEvents() {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined' || this.isStaticHost()) return;
     try {
-      const es = new EventSource('/api/events');
+      const es = new EventSource(buildApiUrl('/api/events'));
       this.serverEventSource = es;
 
       es.addEventListener('gift_sent', (ev) => {
@@ -4064,9 +4071,9 @@ class OnlineService {
   }
 
   private async resumeSessionQuickSync() {
-    if (!this.currentUser || typeof fetch !== 'function') return;
+    if (!this.currentUser || typeof fetch !== 'function' || this.isStaticHost()) return;
     try {
-      const res = await this.fetchWithTimeout('/api/auth/resume', {
+      const res = await this.fetchWithTimeout(buildApiUrl('/api/auth/resume'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ playerId: this.currentUser.playerId })

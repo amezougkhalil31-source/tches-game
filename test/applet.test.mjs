@@ -920,4 +920,32 @@ test('GitHub Pages /tches-game/ subpath safety, static-host API guards, and 6 di
   }
 });
 
+test('Wiped Player Store, External Backend Config, ErrorBoundary, Server CORS, Parallel GLB Loading, and Mobile Touch Optimizations', () => {
+  const storeData = JSON.parse(fs.readFileSync(path.join(ROOT, '.data/sanctum-store.json'), 'utf-8'));
+  const backendConfigTs = fs.readFileSync(path.join(ROOT, 'src/backendConfig.ts'), 'utf-8');
+  const errorBoundaryTsx = fs.readFileSync(path.join(ROOT, 'src/ErrorBoundary.tsx'), 'utf-8');
+  const mainTsx = fs.readFileSync(path.join(ROOT, 'src/main.tsx'), 'utf-8');
+  const serverTs = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf-8');
+  const engineJs = fs.readFileSync(path.join(ROOT, 'src/wizardChessEngine.js'), 'utf-8');
+  const i18nTs = fs.readFileSync(path.join(ROOT, 'src/i18n.ts'), 'utf-8');
+  const cssText = fs.readFileSync(path.join(ROOT, 'src/styles.css'), 'utf-8');
 
+  // 1. Wiped player database (0 prior/mock players)
+  assert.equal(Object.keys(storeData.players || {}).length, 0, '.data/sanctum-store.json players must be empty');
+
+  // 2. External cross-device backend layer & server CORS
+  assert.ok(backendConfigTs.includes('export function getExternalApiBase'), 'backendConfig must export getExternalApiBase');
+  assert.ok(backendConfigTs.includes('export function hasLiveCrossDeviceBackend'), 'backendConfig must export hasLiveCrossDeviceBackend');
+  assert.ok(backendConfigTs.includes('export function buildApiUrl'), 'backendConfig must export buildApiUrl');
+  assert.ok(serverTs.includes("Access-Control-Allow-Origin"), 'server.ts must send CORS headers for GitHub Pages clients');
+
+  // 3. ErrorBoundary recovery wrapper
+  assert.ok(errorBoundaryTsx.includes('getDerivedStateFromError'), 'ErrorBoundary must catch React render crashes');
+  assert.ok(mainTsx.includes('<ErrorBoundary>'), 'main.tsx must wrap App in ErrorBoundary');
+
+  // 4. Parallel GLB asset loading, external MP base, mobile DPR cap & touch responsiveness
+  assert.ok(engineJs.includes('Promise.all([cathedralPromise, ...piecePromises])'), 'Engine must load cathedral and piece GLBs concurrently');
+  assert.ok(engineJs.includes('CLOUD_MP_API_BASE = getExternalApiBase()'), 'Engine multiplayer must support external API base URL');
+  assert.equal((i18nTs.match(/staticLocalOnlyHint:\s*'/g) || []).length, 3, 'staticLocalOnlyHint must exist in en, ar, fr');
+  assert.ok(cssText.includes('touch-action: manipulation'), 'styles.css must eliminate mobile 300ms tap delay');
+});
