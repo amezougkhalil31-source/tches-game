@@ -1,0 +1,317 @@
+{
+  "adminCreds": null,
+  "players": {
+    "WIZ-2985": {
+      "playerId": "WIZ-2985",
+      "username": "khaliol",
+      "passwordHash": "f5d6bc5b266d73a2c05f7c80f060a099e669b88c48fd61fcf2a596816a5254d55737009ead320445e7d9b3441340bb0db22d44f587f1d5c606564a6e47045f15",
+      "passwordSalt": "e8099bb0afba059446a176e455b6f5d5",
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "gamesPlayed": 0,
+      "arcaneShards": 150,
+      "level": 1,
+      "xp": 0,
+      "rankPoints": 0,
+      "equippedTitle": "auto",
+      "unlockedTitles": [
+        "auto"
+      ],
+      "equippedFrame": "standard",
+      "unlockedFrames": [
+        "standard"
+      ],
+      "equippedBanner": "cathedral_gold",
+      "unlockedBanners": [
+        "cathedral_gold"
+      ],
+      "equippedBoardTheme": "obsidian",
+      "unlockedBoardThemes": [
+        "obsidian"
+      ],
+      "activeCaptureFx": "classic_stone",
+      "unlockedCaptureFx": [
+        "classic_stone"
+      ],
+      "activeRoyalAura": "none",
+      "unlockedRoyalAuras": [
+        "none"
+      ],
+      "activePedestal": "obsidian_altar",
+      "unlockedPedestals": [
+        "obsidian_altar"
+      ],
+      "activeMoveHighlight": "classic_ring",
+      "unlockedMoveHighlights": [
+        "classic_ring"
+      ],
+      "activeReactionPack": "classic_pack",
+      "unlockedReactionPacks": [
+        "classic_pack"
+      ],
+      "activeShowcaseCard": "sanctum_slate",
+      "unlockedShowcaseCards": [
+        "sanctum_slate"
+      ],
+      "activeMoveTrail": "classic_none",
+      "unlockedMoveTrails": [
+        "classic_none"
+      ],
+      "equippedTacticalAbility": "",
+      "unlockedTacticalAbilities": [],
+      "rankShields": 0,
+      "doubleRewardUntil": 0,
+      "adminRoyalBadge": "",
+      "matchHistory": [],
+      "dailyQuests": {
+        "dateKey": "2026-11-29",
+        "matchesPlayed": 0,
+        "aiWins": 0,
+        "onlineWins": 0,
+        "totalWins": 0,
+        "piecesCaptured": 0,
+        "claimedIds": []
+      },
+      "pendingShardsDelta": 0,
+      "isAdminAccount": false,
+      "isBanned": false,
+      "bannedReason": "",
+      "bannedAt": 0,
+      "createdAt": 1795956912712,
+      "lastSeen": 1795957556200
+    },
+    "WIZ-6960": {
+      "playerId": "WIZ-6960",
+      "username": "khaliol",
+      "wins": 1,
+      "losses": 2,
+      "draws": 0,
+      "gamesPlayed": 3,
+      "arcaneShards": 34285,
+      "level": 1,
+      "xp": 45,
+      "rankPoints": 0,
+      "equippedTitle": "desert_overlord",
+      "unlockedTitles": [
+        "auto",
+        "desert_overlord",
+        "legend"
+      ],
+      "equippedFrame": "void_amethyst",
+      "unlockedFrames": [
+        "standard",
+        "void_amethyst",
+        "crimson_spark"
+      ],
+      "equippedBanner": "mythic_eclipse",
+      "unlockedBanners": [
+        "cathedral_gold",
+        "mythic_eclipse",
+        "desert_mirage"
+      ],
+      "equippedBoardTheme": "emerald_sanctum",
+      "unlockedBoardThemes": [
+        "obsidian",
+        "sovereign_crown",
+        "desert_sandstone",
+        "amethyst_void",
+        "emerald_sanctum"
+      ],
+      "activeCaptureFx": "celestial_shatter",
+      "unlockedCaptureFx": [
+        "classic_stone",
+        "celestial_shatter",
+        "arcane_nova"
+      ],
+      "activeRoyalAura": "solar_sovereign",
+      "unlockedRoyalAuras": [
+        "none",
+        "solar_sovereign",
+        "void_crown_aura"
+      ],
+      "activePedestal": "imperial_ivory_altar",
+      "unlockedPedestals": [
+        "obsidian_altar",
+        "imperial_ivory_altar",
+        "celestial_bronze_base"
+      ],
+      "activeMoveHighlight": "celestial_glyph",
+      "unlockedMoveHighlights": [
+        "classic_ring",
+        "celestial_glyph",
+        "crimson_tactical"
+      ],
+      "activeReactionPack": "mythic_dominion_pack",
+      "unlockedReactionPacks": [
+        "classic_pack",
+        "mythic_dominion_pack",
+        "royal_tactician_pack"
+      ],
+      "activeShowcaseCard": "eclipse_immortal_card",
+      "unlockedShowcaseCards": [
+        "sanctum_slate",
+        "eclipse_immortal_card",
+        "gilded_monarch_card"
+      ],
+      "activeMoveTrail": "classic_none",
+      "unlockedMoveTrails": [
+        "classic_none"
+      ],
+      "equippedTacticalAbility": "champions_surge",
+      "unlockedTacticalAbilities": [
+        "guardian_aura",
+        "champions_surge",
+        "sentry_beacon",
+        "shockwave_ward",
+        "safe_path_pulse"
+      ],
+      "rankShields": 5,
+      "doubleRewardUntil": 1795800973835,
+      "adminRoyalBadge": "imperial_seal",
+      "matchHistory": [
+        {
+          "id": "mh_1795877571650_7q9pi",
+          "mode": "ai",
+          "result": "loss",
+          "opponentName": "Sanctum AI",
+          "shardsDelta": 0,
+          "xpDelta": 10,
+          "rankDelta": 0,
+          "boardTheme": "emerald_sanctum",
+          "timestamp": 1795877571877
+        },
+        {
+          "id": "mh_1795875505185_h9fh0",
+          "mode": "ai",
+          "result": "loss",
+          "opponentName": "Sanctum AI",
+          "shardsDelta": 0,
+          "xpDelta": 10,
+          "rankDelta": 0,
+          "boardTheme": "emerald_sanctum",
+          "timestamp": 1795875505415
+        }
+      ],
+      "dailyQuests": {
+        "dateKey": "2026-11-29",
+        "matchesPlayed": 0,
+        "aiWins": 0,
+        "onlineWins": 0,
+        "totalWins": 0,
+        "piecesCaptured": 0,
+        "claimedIds": []
+      },
+      "pendingShardsDelta": 0,
+      "isAdminAccount": false,
+      "isBanned": false,
+      "bannedReason": "",
+      "bannedAt": 0,
+      "createdAt": 1795268323004,
+      "lastSeen": 1795958811535
+    },
+    "WIZ-5813": {
+      "playerId": "WIZ-5813",
+      "username": "VerifyKnight_11196",
+      "passwordHash": "4423e1fdf1fd944b39935ae434ea1c23c18019a6fc9dce81e6614a0b1c1f76fcca113f427f2be64e50d78cb345641bcb334e05786019d7b323c475922da1612d",
+      "passwordSalt": "57af43e14ddb6938d681be9842c6f924",
+      "wins": 0,
+      "losses": 0,
+      "draws": 0,
+      "gamesPlayed": 0,
+      "arcaneShards": 150,
+      "level": 1,
+      "xp": 0,
+      "rankPoints": 0,
+      "equippedTitle": "auto",
+      "unlockedTitles": [
+        "auto"
+      ],
+      "equippedFrame": "standard",
+      "unlockedFrames": [
+        "standard"
+      ],
+      "equippedBanner": "cathedral_gold",
+      "unlockedBanners": [
+        "cathedral_gold"
+      ],
+      "equippedBoardTheme": "obsidian",
+      "unlockedBoardThemes": [
+        "obsidian"
+      ],
+      "activeCaptureFx": "classic_stone",
+      "unlockedCaptureFx": [
+        "classic_stone"
+      ],
+      "activeRoyalAura": "none",
+      "unlockedRoyalAuras": [
+        "none"
+      ],
+      "activePedestal": "obsidian_altar",
+      "unlockedPedestals": [
+        "obsidian_altar"
+      ],
+      "activeMoveHighlight": "classic_ring",
+      "unlockedMoveHighlights": [
+        "classic_ring"
+      ],
+      "activeReactionPack": "classic_pack",
+      "unlockedReactionPacks": [
+        "classic_pack"
+      ],
+      "activeShowcaseCard": "sanctum_slate",
+      "unlockedShowcaseCards": [
+        "sanctum_slate"
+      ],
+      "activeMoveTrail": "classic_none",
+      "unlockedMoveTrails": [
+        "classic_none"
+      ],
+      "equippedTacticalAbility": "",
+      "unlockedTacticalAbilities": [],
+      "rankShields": 0,
+      "doubleRewardUntil": 0,
+      "adminRoyalBadge": "",
+      "matchHistory": [],
+      "dailyQuests": {
+        "dateKey": "2026-11-29",
+        "matchesPlayed": 0,
+        "aiWins": 0,
+        "onlineWins": 0,
+        "totalWins": 0,
+        "piecesCaptured": 0,
+        "claimedIds": []
+      },
+      "pendingShardsDelta": 0,
+      "isAdminAccount": false,
+      "isBanned": false,
+      "bannedReason": "",
+      "bannedAt": 0,
+      "createdAt": 1795958811283,
+      "lastSeen": 1795958811521
+    }
+  },
+  "giftBatches": [],
+  "challenges": [],
+  "rooms": {},
+  "purchaseLogs": [],
+  "liveConfig": {
+    "itemPriceOverrides": {},
+    "onlineEntryFee": 50,
+    "onlineWinPot": 100,
+    "aiWinShards": 20,
+    "rewardedAdShards": 50,
+    "liveUpdateNonce": 1,
+    "captureEnergyPerKill": 34,
+    "kingClashEnabled": true,
+    "disabledAbilities": [],
+    "liveEvent": {
+      "id": "",
+      "title": "",
+      "subtitle": "",
+      "active": false,
+      "updatedAt": 0
+    }
+  },
+  "latestBroadcastAlert": null
+}

@@ -2,6 +2,17 @@ import * as THREE_NS from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { soundService } from './soundService.js';
+import {
+  PIECE_VALUES as RULE_PIECE_VALUES,
+  hasKingOnBoard,
+  getPseudoMovesForPiece as getPseudoMovesRule,
+  isKingInCheck as isKingInCheckRule,
+  getFreeMovesForPiece,
+  getAllFreeMoves,
+  verifyBoardOutcome,
+  chooseTacticalAIMove
+} from './chessRules.js';
 
 /** @type {any} */
 const THREE = THREE_NS;
@@ -12,7 +23,7 @@ export function initWizardChess() {
     // Constants & Board Coordinates
     // =========================================================================
     const PIECE_TYPES = ['pawn', 'rook', 'knight', 'bishop', 'queen', 'king'];
-    const PIECE_VALUES = { pawn: 100, knight: 320, bishop: 330, rook: 500, queen: 900, king: 20000 };
+    const PIECE_VALUES = RULE_PIECE_VALUES;
     const BOARD_SQ_SIZE = 0.34;
     const BOARD_SURFACE_Y = 0.775;
 
@@ -45,8 +56,15 @@ export function initWizardChess() {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: isAutomatedTest
     });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const getViewportDimensions = () => {
+      const w = container && container.clientWidth > 0 ? container.clientWidth : window.innerWidth;
+      const h = container && container.clientHeight > 0 ? container.clientHeight : window.innerHeight;
+      return { w: Math.max(1, w), h: Math.max(1, h) };
+    };
+    const getOptimalPixelRatio = () => Math.min(window.devicePixelRatio || 1, 2);
+    const initialViewport = getViewportDimensions();
+    renderer.setPixelRatio(getOptimalPixelRatio());
+    renderer.setSize(initialViewport.w, initialViewport.h, false);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
@@ -96,12 +114,15 @@ export function initWizardChess() {
       scene.environmentIntensity = 0.24;
     }
 
-    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.22, 65);
+    const camera = new THREE.PerspectiveCamera(40, initialViewport.w / initialViewport.h, 0.22, 65);
     camera.position.set(0, 2.22, 2.72);
 
     const orbitControls = new OrbitControls(camera, renderer.domElement);
     orbitControls.enableDamping = true;
     orbitControls.dampingFactor = 0.16;
+    orbitControls.rotateSpeed = 0.78;
+    orbitControls.zoomSpeed = 0.85;
+    orbitControls.panSpeed = 0.75;
     orbitControls.maxPolarAngle = Math.PI * 0.88;
     orbitControls.minPolarAngle = 0.05;
     orbitControls.minDistance = 0.95;
@@ -871,51 +892,520 @@ export function initWizardChess() {
     const squareHighlightsGroup = new THREE.Group();
     scene.add(squareHighlightsGroup);
     const boardSquareMeshes = [];
+    const epicFinisherState = {
+      active: false,
+      phase: 'idle',
+      defeatedColor: null
+    };
+
+    const BOARD_THEME_CONFIGS = {
+      obsidian: {
+        rarity: 'common',
+        decorLevel: 0,
+        lightColor: 0xdcd3c2,
+        lightRoughness: 0.38,
+        lightMetalness: 0.06,
+        darkColor: 0x14171f,
+        darkRoughness: 0.28,
+        darkMetalness: 0.18,
+        borderColor: 0xd4af37,
+        borderEmissive: 0x000000,
+        borderEmissiveIntensity: 0,
+        borderRoughness: 0.26,
+        borderMetalness: 0.86,
+        accentColor: 0xd4af37,
+        selectColor: 0xf5d76e,
+        captureColor: 0xe63946,
+        moveDotColor: 0x4ea8de,
+        flashColor: 0xffb74d,
+        sparkColor: null
+      },
+      emerald_sanctum: {
+        rarity: 'rare',
+        decorLevel: 1,
+        lightColor: 0xd9e5dc,
+        lightRoughness: 0.34,
+        lightMetalness: 0.10,
+        darkColor: 0x0d332a,
+        darkRoughness: 0.24,
+        darkMetalness: 0.26,
+        borderColor: 0x10b981,
+        borderEmissive: 0x065f46,
+        borderEmissiveIntensity: 0.22,
+        borderRoughness: 0.22,
+        borderMetalness: 0.84,
+        accentColor: 0x34d399,
+        selectColor: 0x2ecc71,
+        captureColor: 0xf59e0b,
+        moveDotColor: 0x34d399,
+        flashColor: 0x34d399,
+        sparkColor: 0x2ecc71
+      },
+      amethyst_void: {
+        rarity: 'epic',
+        decorLevel: 2,
+        lightColor: 0xdad2ea,
+        lightRoughness: 0.32,
+        lightMetalness: 0.12,
+        darkColor: 0x23103d,
+        darkRoughness: 0.22,
+        darkMetalness: 0.30,
+        borderColor: 0xa855f7,
+        borderEmissive: 0x6b21a8,
+        borderEmissiveIntensity: 0.30,
+        borderRoughness: 0.20,
+        borderMetalness: 0.88,
+        accentColor: 0xc084fc,
+        selectColor: 0xc084fc,
+        captureColor: 0xf43f5e,
+        moveDotColor: 0xa855f7,
+        flashColor: 0xc084fc,
+        sparkColor: 0xa855f7
+      },
+      desert_sandstone: {
+        rarity: 'legendary',
+        decorLevel: 3,
+        lightColor: 0xeeddbe,
+        lightRoughness: 0.36,
+        lightMetalness: 0.08,
+        darkColor: 0x452611,
+        darkRoughness: 0.28,
+        darkMetalness: 0.24,
+        borderColor: 0xf59e0b,
+        borderEmissive: 0xb45309,
+        borderEmissiveIntensity: 0.32,
+        borderRoughness: 0.18,
+        borderMetalness: 0.90,
+        accentColor: 0xfbbf24,
+        selectColor: 0xfbbf24,
+        captureColor: 0xef4444,
+        moveDotColor: 0xf59e0b,
+        flashColor: 0xf59e0b,
+        sparkColor: 0xfbbf24
+      },
+      sovereign_crown: {
+        rarity: 'mythic',
+        decorLevel: 4,
+        lightColor: 0xf2ead7,
+        lightRoughness: 0.26,
+        lightMetalness: 0.16,
+        darkColor: 0x0b0e18,
+        darkRoughness: 0.18,
+        darkMetalness: 0.38,
+        borderColor: 0xffd166,
+        borderEmissive: 0xd97706,
+        borderEmissiveIntensity: 0.38,
+        borderRoughness: 0.14,
+        borderMetalness: 0.94,
+        accentColor: 0xffe082,
+        selectColor: 0xffd166,
+        captureColor: 0xff4d6d,
+        moveDotColor: 0xfde047,
+        flashColor: 0xffe082,
+        sparkColor: 0xffd166
+      }
+    };
+    let activeBoardThemeId = 'obsidian';
+    let boardLightSqMat = null;
+    let boardDarkSqMat = null;
+    const boardBorderMat = goldTrimMat.clone();
+    const boardDecorGroup = new THREE.Group();
+    boardGroup.add(boardDecorGroup);
+    const boardThemeAnimatables = [];
+    const boardAmbientSparks = [];
+    let boardAmbientSparkAccum = 0;
+
+    let activeCaptureFx = 'classic_stone';
+    let activeRoyalAura = 'none';
+    let activePedestalStyle = 'obsidian_altar';
+    let activeMoveHighlightStyle = 'classic_ring';
+    let activeMoveTrail = 'classic_none';
+
+    const CAPTURE_FX_SPARKS = {
+      classic_stone: null,
+      ember_vortex: 0xf97316,
+      arcane_nova: 0x38bdf8,
+      celestial_shatter: 0xfde047
+    };
+
+    const MOVE_TRAIL_CONFIGS = {
+      classic_none: null,
+      ember_sparks: { color: 0xfb923c, accent: 0xfef08a, rate: 0.030, size: 0.022, speed: 0.42 },
+      frost_arcane_sparks: { color: 0x38bdf8, accent: 0xe0f2fe, rate: 0.028, size: 0.023, speed: 0.46 },
+      lightning_gold_sparks: { color: 0xfde047, accent: 0xffffff, rate: 0.024, size: 0.026, speed: 0.56 },
+      void_starlight_sparks: { color: 0xe879f9, accent: 0xc084fc, rate: 0.022, size: 0.028, speed: 0.62 }
+    };
+
+    const PEDESTAL_TRIM_COLORS = {
+      obsidian_altar: 0xd4af37,
+      gilded_marble_plinth: 0xfde047,
+      celestial_bronze_base: 0xfb923c,
+      imperial_ivory_altar: 0xe2e8f0
+    };
+
+    const MOVE_HIGHLIGHT_PALETTES = {
+      classic_ring: null,
+      prism_beacon: { selectColor: 0x22d3ee, moveDotColor: 0x34d399, captureColor: 0xf43f5e },
+      crimson_tactical: { selectColor: 0xfbbf24, moveDotColor: 0xf43f5e, captureColor: 0xef4444 },
+      celestial_glyph: { selectColor: 0xfef08a, moveDotColor: 0xf59e0b, captureColor: 0xff4d6d }
+    };
+
+    const ROYAL_AURA_COLORS = {
+      none: null,
+      golden_halo: 0xf5d76e,
+      void_crown_aura: 0xc084fc,
+      solar_sovereign: 0xfde047
+    };
+
+    const kingAuraGeo = new THREE.RingGeometry(0.145, 0.195, 36);
+    kingAuraGeo.rotateX(-Math.PI / 2);
+    const whiteKingAuraMat = new THREE.MeshBasicMaterial({
+      color: 0xf5d76e,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide
+    });
+    const blackKingAuraMat = new THREE.MeshBasicMaterial({
+      color: 0xf5d76e,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide
+    });
+    const whiteKingAuraMesh = new THREE.Mesh(kingAuraGeo, whiteKingAuraMat);
+    const blackKingAuraMesh = new THREE.Mesh(kingAuraGeo, blackKingAuraMat);
+    whiteKingAuraMesh.visible = false;
+    blackKingAuraMesh.visible = false;
+    scene.add(whiteKingAuraMesh);
+    scene.add(blackKingAuraMesh);
+
+    function updateKingAuraMeshes() {
+      const auraCol = ROYAL_AURA_COLORS[activeRoyalAura] || null;
+      if (!auraCol) {
+        whiteKingAuraMesh.visible = false;
+        blackKingAuraMesh.visible = false;
+        return;
+      }
+      const isSolar = activeRoyalAura === 'solar_sovereign';
+      const auraScale = isSolar ? 1.18 : 1.0;
+      const auraOpacity = isSolar ? 0.9 : 0.72;
+      whiteKingAuraMat.color.setHex(auraCol);
+      blackKingAuraMat.color.setHex(auraCol);
+      whiteKingAuraMat.opacity = auraOpacity;
+      blackKingAuraMat.opacity = auraOpacity;
+      whiteKingAuraMesh.scale.set(auraScale, 1, auraScale);
+      blackKingAuraMesh.scale.set(auraScale, 1, auraScale);
+      let foundW = false;
+      let foundB = false;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (p && p.type === 'king' && !gameOver) {
+            const pos = boardToWorld(r, c);
+            if (p.color === 'w') {
+              whiteKingAuraMesh.position.set(pos.x, BOARD_SURFACE_Y + 0.008, pos.z);
+              whiteKingAuraMesh.visible = true;
+              foundW = true;
+            } else {
+              blackKingAuraMesh.position.set(pos.x, BOARD_SURFACE_Y + 0.008, pos.z);
+              blackKingAuraMesh.visible = true;
+              foundB = true;
+            }
+          }
+        }
+      }
+      if (!foundW) whiteKingAuraMesh.visible = false;
+      if (!foundB) blackKingAuraMesh.visible = false;
+    }
+
+    function disposeObjectTree(root) {
+      if (!root) return;
+      root.traverse((obj) => {
+        if (obj.geometry && typeof obj.geometry.dispose === 'function') {
+          obj.geometry.dispose();
+        }
+        if (obj.material) {
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m?.dispose?.());
+          } else if (typeof obj.material.dispose === 'function') {
+            obj.material.dispose();
+          }
+        }
+      });
+    }
+
+    function clearBoardAmbientSparks() {
+      for (let i = boardAmbientSparks.length - 1; i >= 0; i--) {
+        scene.remove(boardAmbientSparks[i].mesh);
+      }
+      boardAmbientSparks.length = 0;
+    }
+
+    function rebuildBoardDecor(cfg) {
+      while (boardDecorGroup.children.length > 0) {
+        const child = boardDecorGroup.children[0];
+        boardDecorGroup.remove(child);
+        disposeObjectTree(child);
+      }
+      boardThemeAnimatables.length = 0;
+      clearBoardAmbientSparks();
+
+      // Keep default 'obsidian' 100% original and untouched
+      if (!cfg || cfg.decorLevel <= 0) return;
+
+      const halfB = 4.0 * BOARD_SQ_SIZE;
+      const cornerOffset = halfB + 0.175;
+      const corners = [
+        [-cornerOffset, -cornerOffset],
+        [cornerOffset, -cornerOffset],
+        [-cornerOffset, cornerOffset],
+        [cornerOffset, cornerOffset]
+      ];
+
+      const stoneMat = new THREE.MeshStandardMaterial({
+        color: cfg.darkColor,
+        roughness: cfg.darkRoughness,
+        metalness: cfg.darkMetalness + 0.12
+      });
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: cfg.borderColor,
+        emissive: cfg.borderEmissive,
+        emissiveIntensity: cfg.borderEmissiveIntensity * 0.75,
+        roughness: cfg.borderRoughness,
+        metalness: cfg.borderMetalness
+      });
+      const crystalMat = new THREE.MeshStandardMaterial({
+        color: cfg.accentColor,
+        emissive: cfg.accentColor,
+        emissiveIntensity: 0.55 + cfg.decorLevel * 0.15,
+        roughness: 0.15,
+        metalness: 0.35
+      });
+
+      // Glowing outer rune inlay rails for Epic+ (level >= 2)
+      if (cfg.decorLevel >= 2) {
+        const railGeoH = new THREE.BoxGeometry(halfB * 2 + 0.14, 0.010, 0.014);
+        const railGeoV = new THREE.BoxGeometry(0.014, 0.010, halfB * 2 + 0.14);
+        const railMat = new THREE.MeshBasicMaterial({
+          color: cfg.accentColor,
+          transparent: true,
+          opacity: 0.36 + cfg.decorLevel * 0.08
+        });
+        for (const s of [-1, 1]) {
+          const rh = new THREE.Mesh(railGeoH, railMat);
+          rh.position.set(0, BOARD_SURFACE_Y - 0.010, s * (halfB + 0.085));
+          boardDecorGroup.add(rh);
+          const rv = new THREE.Mesh(railGeoV, railMat);
+          rv.position.set(s * (halfB + 0.085), BOARD_SURFACE_Y - 0.010, 0);
+          boardDecorGroup.add(rv);
+        }
+      }
+
+      // Outer Sculpted Corner Ornaments escalating with rarity/price
+      const plinthGeo = new THREE.CylinderGeometry(0.068, 0.088, 0.055 + cfg.decorLevel * 0.025, 6);
+      const collarGeo = new THREE.TorusGeometry(0.074, 0.011, 8, 20);
+      collarGeo.rotateX(Math.PI / 2);
+      const gemGeo = new THREE.OctahedronGeometry(0.042 + cfg.decorLevel * 0.009, 0);
+      const haloGeo = cfg.decorLevel >= 3 ? new THREE.TorusGeometry(0.072, 0.007, 8, 24) : null;
+      const spireGeo = cfg.decorLevel >= 3 ? new THREE.CylinderGeometry(0.018, 0.042, 0.12 + cfg.decorLevel * 0.03, 6) : null;
+
+      corners.forEach(([cx, cz], idx) => {
+        const cornerRoot = new THREE.Group();
+        cornerRoot.position.set(cx, BOARD_SURFACE_Y - 0.01, cz);
+
+        const plinth = new THREE.Mesh(plinthGeo, stoneMat);
+        plinth.position.y = (0.055 + cfg.decorLevel * 0.025) * 0.5 - 0.02;
+        plinth.receiveShadow = true;
+        cornerRoot.add(plinth);
+
+        const collar = new THREE.Mesh(collarGeo, trimMat);
+        collar.position.y = 0.028 + cfg.decorLevel * 0.016;
+        cornerRoot.add(collar);
+
+        if (spireGeo) {
+          const spire = new THREE.Mesh(spireGeo, trimMat);
+          spire.position.y = 0.07 + cfg.decorLevel * 0.02;
+          cornerRoot.add(spire);
+        }
+
+        const gemBaseY = cfg.decorLevel >= 3 ? 0.21 + cfg.decorLevel * 0.035 : 0.12 + cfg.decorLevel * 0.025;
+        const gem = new THREE.Mesh(gemGeo, crystalMat);
+        gem.position.y = gemBaseY;
+        cornerRoot.add(gem);
+        boardThemeAnimatables.push({
+          mesh: gem,
+          baseY: gemBaseY,
+          bobAmp: 0.014 + cfg.decorLevel * 0.004,
+          rotSpeed: 0.8 + cfg.decorLevel * 0.35,
+          phase: idx * 1.57,
+          spinX: false
+        });
+
+        if (haloGeo) {
+          const halo = new THREE.Mesh(haloGeo, trimMat);
+          halo.position.y = gemBaseY;
+          halo.rotation.x = Math.PI * 0.35;
+          cornerRoot.add(halo);
+          boardThemeAnimatables.push({
+            mesh: halo,
+            baseY: gemBaseY,
+            bobAmp: 0.010,
+            rotSpeed: -(1.1 + cfg.decorLevel * 0.4),
+            phase: idx * 1.57,
+            spinX: true
+          });
+        }
+
+        if (cfg.decorLevel >= 4) {
+          // Mythic Sovereign Crown: secondary orbiting jewel ring
+          const crownRing = new THREE.Mesh(
+            new THREE.TorusGeometry(0.098, 0.007, 8, 28),
+            crystalMat
+          );
+          crownRing.position.y = gemBaseY + 0.02;
+          crownRing.rotation.z = Math.PI * 0.25;
+          cornerRoot.add(crownRing);
+          boardThemeAnimatables.push({
+            mesh: crownRing,
+            baseY: gemBaseY + 0.02,
+            bobAmp: 0.012,
+            rotSpeed: 1.8,
+            phase: idx * 0.85,
+            spinX: true
+          });
+        }
+
+        boardDecorGroup.add(cornerRoot);
+      });
+    }
+
+    function applyBoardBorderAppearance() {
+      const cfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+      const pedCol = PEDESTAL_TRIM_COLORS[activePedestalStyle];
+      // If user equipped a non-obsidian board, prioritize its theme border; blend pedestal override cleanly
+      const targetColor =
+        activePedestalStyle !== 'obsidian_altar' && pedCol
+          ? pedCol
+          : cfg.borderColor;
+      boardBorderMat.color.setHex(targetColor);
+      boardBorderMat.emissive.setHex(cfg.borderEmissive || 0x000000);
+      boardBorderMat.emissiveIntensity = cfg.borderEmissiveIntensity || 0;
+      boardBorderMat.roughness = cfg.borderRoughness ?? 0.26;
+      boardBorderMat.metalness = cfg.borderMetalness ?? 0.86;
+    }
+
+    function setCaptureFx(fxId) {
+      activeCaptureFx = fxId in CAPTURE_FX_SPARKS ? fxId : 'classic_stone';
+      return activeCaptureFx;
+    }
+
+    function setRoyalAura(auraId) {
+      activeRoyalAura = auraId in ROYAL_AURA_COLORS ? auraId : 'none';
+      updateKingAuraMeshes();
+      return activeRoyalAura;
+    }
+
+    function setPedestalStyle(styleId) {
+      activePedestalStyle = styleId in PEDESTAL_TRIM_COLORS ? styleId : 'obsidian_altar';
+      applyBoardBorderAppearance();
+      return activePedestalStyle;
+    }
+
+    function setMoveHighlightStyle(styleId) {
+      activeMoveHighlightStyle =
+        styleId in MOVE_HIGHLIGHT_PALETTES ? styleId : 'classic_ring';
+      if (selectedSquare && Array.isArray(validMoves) && validMoves.length > 0) {
+        showSquareHighlights(selectedSquare.r, selectedSquare.c, validMoves);
+      }
+      return activeMoveHighlightStyle;
+    }
+
+    function setMoveTrailStyle(styleId) {
+      activeMoveTrail = styleId in MOVE_TRAIL_CONFIGS ? styleId : 'classic_none';
+      return activeMoveTrail;
+    }
+
+    function setBoardTheme(themeId, options = {}) {
+      const cfg = BOARD_THEME_CONFIGS[themeId] || BOARD_THEME_CONFIGS.obsidian;
+      const prevThemeId = activeBoardThemeId;
+      activeBoardThemeId = BOARD_THEME_CONFIGS[themeId] ? themeId : 'obsidian';
+      if (boardLightSqMat) {
+        boardLightSqMat.color.setHex(cfg.lightColor);
+        boardLightSqMat.roughness = cfg.lightRoughness;
+        boardLightSqMat.metalness = cfg.lightMetalness;
+      }
+      if (boardDarkSqMat) {
+        boardDarkSqMat.color.setHex(cfg.darkColor);
+        boardDarkSqMat.roughness = cfg.darkRoughness;
+        boardDarkSqMat.metalness = cfg.darkMetalness;
+      }
+      if (impactFlashLight) {
+        impactFlashLight.color.setHex(cfg.flashColor);
+      }
+      applyBoardBorderAppearance();
+      rebuildBoardDecor(cfg);
+      if (selectedSquare && Array.isArray(validMoves) && validMoves.length > 0) {
+        showSquareHighlights(selectedSquare.r, selectedSquare.c, validMoves);
+      }
+      if (options?.playSound && activeBoardThemeId !== 'obsidian' && (prevThemeId !== activeBoardThemeId || options?.forceSound)) {
+        soundService.playBoardActivate(cfg.rarity);
+      }
+      return activeBoardThemeId;
+    }
 
     function buildChessBoardGrid() {
       const tileH = 0.036;
       const sqGeo = new THREE.BoxGeometry(BOARD_SQ_SIZE * 0.985, tileH, BOARD_SQ_SIZE * 0.985);
-      const lightSqMat = new THREE.MeshStandardMaterial({
-        color: 0xdcd3c2,
-        roughness: 0.38,
-        metalness: 0.06
+      const cfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+      boardLightSqMat = new THREE.MeshStandardMaterial({
+        color: cfg.lightColor,
+        roughness: cfg.lightRoughness,
+        metalness: cfg.lightMetalness
       });
-      const darkSqMat = new THREE.MeshStandardMaterial({
-        color: 0x14171f,
-        roughness: 0.28,
-        metalness: 0.18
+      boardDarkSqMat = new THREE.MeshStandardMaterial({
+        color: cfg.darkColor,
+        roughness: cfg.darkRoughness,
+        metalness: cfg.darkMetalness
       });
 
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const isLight = (r + c) % 2 === 0;
-          const sqMesh = new THREE.Mesh(sqGeo, isLight ? lightSqMat : darkSqMat);
+          const sqMesh = new THREE.Mesh(sqGeo, isLight ? boardLightSqMat : boardDarkSqMat);
           const pos = boardToWorld(r, c);
           sqMesh.position.set(pos.x, BOARD_SURFACE_Y - tileH * 0.5, pos.z);
           sqMesh.receiveShadow = true;
-          sqMesh.userData = { r, c, isSquare: true };
+          sqMesh.userData = {
+            r,
+            c,
+            isSquare: true,
+            origX: pos.x,
+            origY: BOARD_SURFACE_Y - tileH * 0.5,
+            origZ: pos.z
+          };
           boardGroup.add(sqMesh);
           boardSquareMeshes.push(sqMesh);
         }
       }
 
-      // Sculpted Golden Border Frame around the 8x8 tiles on top of the Obsidian Altar
+      // Sculpted Border Frame around the 8x8 tiles on top of the Obsidian Altar (uses boardBorderMat so piece gold stays pure)
       const halfB = 4.0 * BOARD_SQ_SIZE;
       const rimW = 0.06;
       const rimH = 0.042;
       const horizGeo = new THREE.BoxGeometry(halfB * 2 + rimW * 2, rimH, rimW);
       const vertGeo = new THREE.BoxGeometry(rimW, rimH, halfB * 2);
       for (const s of [-1, 1]) {
-        const hBar = new THREE.Mesh(horizGeo, goldTrimMat);
+        const hBar = new THREE.Mesh(horizGeo, boardBorderMat);
         hBar.position.set(0, BOARD_SURFACE_Y - rimH * 0.45, s * (halfB + rimW * 0.5));
         hBar.receiveShadow = true;
         boardGroup.add(hBar);
 
-        const vBar = new THREE.Mesh(vertGeo, goldTrimMat);
+        const vBar = new THREE.Mesh(vertGeo, boardBorderMat);
         vBar.position.set(s * (halfB + rimW * 0.5), BOARD_SURFACE_Y - rimH * 0.45, 0);
         vBar.receiveShadow = true;
         boardGroup.add(vBar);
       }
+      applyBoardBorderAppearance();
+      rebuildBoardDecor(cfg);
     }
 
     buildChessBoardGrid();
@@ -1155,10 +1645,14 @@ export function initWizardChess() {
       return setFloorStoneLook(0);
     }
 
+    let assetsLoaded = false;
+    let pendingStartAction = null;
+
     async function loadAllAssets() {
       const loaderBar = document.getElementById('loader-bar');
       const loaderText = document.getElementById('loader-text');
       const totalItems = PIECE_TYPES.length + 1;
+      try {
 
       async function loadGltfModel(baseName) {
         let arrayBuffer = null;
@@ -1425,7 +1919,10 @@ export function initWizardChess() {
         });
       }
 
-      document.getElementById('loading-overlay')?.classList.add('hidden');
+      } finally {
+        assetsLoaded = true;
+        document.getElementById('loading-overlay')?.classList.add('hidden');
+      }
     }
 
     // =========================================================================
@@ -1441,16 +1938,592 @@ export function initWizardChess() {
     let capturedByBlack = 0;
 
     // Mode & Player Configuration
-    let gameMode = 'single'; // 'single' | 'multi'
-    let playerColor = 'w';   // 'w' | 'b' | 'spectator'
+    let isGameStarted = false;
+    let gameMode = 'pass_play'; // 'pass_play' | 'single' | 'multi'
+    let playerColor = 'w';      // 'w' | 'b' | 'spectator'
     let aiAutoPlay = true;
     let aiTimer = null;
 
-    // Multiplayer State
+    // Solo King Rule State (10 Moves Limit)
+    let soloKingState = {
+      active: false,
+      color: null,           // 'w' | 'b'
+      movesRemaining: 10,
+      totalMovesUsed: 0
+    };
+
+    // Tactical Abilities, Capture Energy & King Clash Atmosphere State
+    let equippedTacticalAbility = '';
+    let liveMatchSettings = {
+      captureEnergyPerKill: 34,
+      kingClashEnabled: true,
+      disabledAbilities: []
+    };
+    let captureEnergyByColor = { w: 0, b: 0 };
+    let pendingAbilityTarget = null;
+    let activeGuardianShields = { w: null, b: null };
+    let kingClashActive = false;
+    let kingClashBlend = 0;
+    let lastKingClashStingerAt = 0;
+
+    const abilityVfxGroup = new THREE.Group();
+    scene.add(abilityVfxGroup);
+    const guardianDomeGroup = new THREE.Group();
+    scene.add(guardianDomeGroup);
+    const activeAbilityPulses = [];
+
+    const TACTICAL_ABILITY_META = {
+      threat_radar: { id: 'threat_radar', color: 0x38bdf8, requiresTargeting: false },
+      safe_path_pulse: { id: 'safe_path_pulse', color: 0x2ecc71, requiresTargeting: false },
+      shockwave_ward: { id: 'shockwave_ward', color: 0xf97316, requiresTargeting: false },
+      sentry_beacon: { id: 'sentry_beacon', color: 0xc084fc, requiresTargeting: true, targetMode: 'square' },
+      champions_surge: { id: 'champions_surge', color: 0xfde047, requiresTargeting: false },
+      guardian_aura: { id: 'guardian_aura', color: 0x22d3ee, requiresTargeting: true, targetMode: 'piece' }
+    };
+
+    const _baseHemiSky = new THREE.Color(0xd8ccb8);
+    const _baseHemiGround = new THREE.Color(0x261d14);
+    const _baseKeyCol = new THREE.Color(0xfff0d6);
+    const _baseRimCol = new THREE.Color(0xd8cbb8);
+    const _baseSouthCol = new THREE.Color(0xffe4c0);
+    const _baseBrazierCol = new THREE.Color(0xff8e32);
+
+    const _clashHemiSky = new THREE.Color(0xffe0c4);
+    const _clashHemiGround = new THREE.Color(0x4a1d18);
+    const _clashKeyCol = new THREE.Color(0xffe2b0);
+    const _clashRimCol = new THREE.Color(0xff8c5a);
+    const _clashSouthCol = new THREE.Color(0xffb38a);
+    const _clashBrazierCol = new THREE.Color(0xff4518);
+
+    function applyCathedralLightingBlend(blend) {
+      const b = Math.max(0, Math.min(1, Number(blend) || 0));
+      hemiLight.color.copy(_baseHemiSky).lerp(_clashHemiSky, b);
+      hemiLight.groundColor.copy(_baseHemiGround).lerp(_clashHemiGround, b);
+      hemiLight.intensity = 0.62 + b * 0.06;
+
+      keyLight.color.copy(_baseKeyCol).lerp(_clashKeyCol, b);
+      keyLight.intensity = 2.55 + b * 0.20;
+
+      rimLight.color.copy(_baseRimCol).lerp(_clashRimCol, b);
+      rimLight.intensity = 0.72 + b * 0.24;
+
+      southFillLight.color.copy(_baseSouthCol).lerp(_clashSouthCol, b);
+      southFillLight.intensity = 0.52 + b * 0.14;
+
+      for (let i = 0; i < brazierLights.length; i++) {
+        brazierLights[i].color.copy(_baseBrazierCol).lerp(_clashBrazierCol, b);
+        brazierLights[i].userData.baseIntensity = 4.35 + b * 1.05;
+      }
+    }
+
+    function resetBaselineLighting() {
+      kingClashActive = false;
+      kingClashBlend = 0;
+      applyCathedralLightingBlend(0);
+      soundService.setHighStakesMusic(false);
+      window.dispatchEvent(new CustomEvent('wizardchess:kingclash', { detail: { active: false } }));
+    }
+
+    function dispatchEnergyUpdate() {
+      window.dispatchEvent(
+        new CustomEvent('wizardchess:energyupdate', {
+          detail: {
+            equippedAbility: equippedTacticalAbility,
+            energyW: captureEnergyByColor.w,
+            energyB: captureEnergyByColor.b,
+            currentTurn,
+            gameMode,
+            playerColor,
+            pendingTarget: pendingAbilityTarget ? { ...pendingAbilityTarget } : null,
+            activeShields: {
+              w: activeGuardianShields.w ? { ...activeGuardianShields.w } : null,
+              b: activeGuardianShields.b ? { ...activeGuardianShields.b } : null
+            }
+          }
+        })
+      );
+    }
+
+    function clearAbilityVfx() {
+      while (abilityVfxGroup.children.length > 0) {
+        const ch = abilityVfxGroup.children[0];
+        abilityVfxGroup.remove(ch);
+        disposeObjectTree(ch);
+      }
+      activeAbilityPulses.length = 0;
+    }
+
+    function rebuildGuardianShieldMeshes() {
+      while (guardianDomeGroup.children.length > 0) {
+        const ch = guardianDomeGroup.children[0];
+        guardianDomeGroup.remove(ch);
+        disposeObjectTree(ch);
+      }
+      for (const col of ['w', 'b']) {
+        const sh = activeGuardianShields[col];
+        if (!sh) continue;
+        const p = boardState[sh.r]?.[sh.c];
+        if (!p || p.color !== col) {
+          activeGuardianShields[col] = null;
+          continue;
+        }
+        const pos = boardToWorld(sh.r, sh.c);
+        const domeRoot = new THREE.Group();
+        domeRoot.position.set(pos.x, BOARD_SURFACE_Y, pos.z);
+        domeRoot.userData.color = col;
+
+        const domeGeo = new THREE.SphereGeometry(0.185, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.56);
+        const domeMat = new THREE.MeshBasicMaterial({
+          color: 0x22d3ee,
+          transparent: true,
+          opacity: 0.24,
+          wireframe: true,
+          side: THREE.DoubleSide
+        });
+        const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+        domeMesh.position.y = 0.02;
+        domeRoot.add(domeMesh);
+
+        const ringGeo = new THREE.RingGeometry(0.155, 0.19, 32);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x67e8f9,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide
+        });
+        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+        ringMesh.position.y = 0.014;
+        domeRoot.add(ringMesh);
+
+        guardianDomeGroup.add(domeRoot);
+      }
+    }
+
+    function spawnGuardianDeflectVfx(worldPos) {
+      const pulseGeo = new THREE.RingGeometry(0.08, 0.16, 32);
+      pulseGeo.rotateX(-Math.PI / 2);
+      const pulseMat = new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide
+      });
+      const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
+      pulseMesh.position.set(worldPos.x, BOARD_SURFACE_Y + 0.03, worldPos.z);
+      scene.add(pulseMesh);
+      captureGeometricPulses.push({
+        mesh: pulseMesh,
+        life: 0.62,
+        maxLife: 0.62,
+        startScale: 1.0,
+        endScale: 3.4,
+        spinSpeed: 4.5,
+        isWireShell: false
+      });
+
+      const domeShardMat = new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.85,
+        roughness: 0.2,
+        metalness: 0.4
+      });
+      for (let i = 0; i < 14; i++) {
+        const sz = 0.014 + Math.random() * 0.018;
+        const frag = new THREE.Mesh(sharedShardGeo, domeShardMat);
+        frag.scale.setScalar(sz);
+        frag.position.set(
+          worldPos.x + (Math.random() - 0.5) * 0.16,
+          BOARD_SURFACE_Y + 0.12 + Math.random() * 0.2,
+          worldPos.z + (Math.random() - 0.5) * 0.16
+        );
+        scene.add(frag);
+        shatterDebris.push({
+          mesh: frag,
+          baseScale: sz,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 2.2, 0.8 + Math.random() * 1.4, (Math.random() - 0.5) * 2.2),
+          rotVel: new THREE.Vector3(Math.random() * 8, Math.random() * 8, Math.random() * 8),
+          life: 0.75
+        });
+      }
+      impactFlashLight.color.setHex(0x22d3ee);
+      impactFlashLight.position.set(worldPos.x, BOARD_SURFACE_Y + 0.35, worldPos.z);
+      impactFlashLight.intensity = 5.4;
+    }
+
+    function getPiecesAttackingSquare(targetR, targetC, attackerColor, board = boardState) {
+      const attackers = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r]?.[c];
+          if (!p || p.color !== attackerColor) continue;
+          if (p.type === 'pawn') {
+            const dir = attackerColor === 'w' ? -1 : 1;
+            if (r + dir === targetR && (c - 1 === targetC || c + 1 === targetC)) {
+              attackers.push({ r, c, piece: p });
+            }
+            continue;
+          }
+          const moves = getPseudoMovesForPiece(r, c, board);
+          if (moves.some((m) => m.r === targetR && m.c === targetC)) {
+            attackers.push({ r, c, piece: p });
+          }
+        }
+      }
+      return attackers;
+    }
+
+    function spawnAbilityRing(r, c, colorHex, duration = 4.5, innerR = 0.125, outerR = 0.165, pulseSpeed = 3.2) {
+      const pos = boardToWorld(r, c);
+      const geo = new THREE.RingGeometry(innerR, outerR, 32);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(pos.x, BOARD_SURFACE_Y + 0.016, pos.z);
+      abilityVfxGroup.add(mesh);
+      activeAbilityPulses.push({
+        mesh,
+        mat,
+        life: duration,
+        maxLife: duration,
+        baseOpacity: 0.9,
+        pulseSpeed,
+        expand: false
+      });
+    }
+
+    function spawnAbilitySightline(fromR, fromC, toR, toC, colorHex, duration = 4.5) {
+      const p1 = boardToWorld(fromR, fromC);
+      const p2 = boardToWorld(toR, toC);
+      const midX = (p1.x + p2.x) * 0.5;
+      const midZ = (p1.z + p2.z) * 0.5;
+      const pts = [
+        new THREE.Vector3(p1.x, BOARD_SURFACE_Y + 0.24, p1.z),
+        new THREE.Vector3(midX, BOARD_SURFACE_Y + 0.42, midZ),
+        new THREE.Vector3(p2.x, BOARD_SURFACE_Y + 0.24, p2.z)
+      ];
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.88
+      });
+      const line = new THREE.Line(geo, mat);
+      abilityVfxGroup.add(line);
+      activeAbilityPulses.push({
+        mesh: line,
+        mat,
+        life: duration,
+        maxLife: duration,
+        baseOpacity: 0.88,
+        pulseSpeed: 4.0,
+        expand: false
+      });
+    }
+
+    function executeNonTargetedAbility(abilityId, actorColor) {
+      clearAbilityVfx();
+      const enemyColor = actorColor === 'w' ? 'b' : 'w';
+      const meta = TACTICAL_ABILITY_META[abilityId];
+      if (!meta) return;
+
+      if (abilityId === 'threat_radar') {
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const p = boardState[r][c];
+            if (p && p.color === actorColor) {
+              const threats = getPiecesAttackingSquare(r, c, enemyColor, boardState);
+              if (threats.length > 0) {
+                spawnAbilityRing(r, c, 0xef4444, 4.8, 0.13, 0.175, 4.5);
+                for (const th of threats) {
+                  spawnAbilityRing(th.r, th.c, 0x38bdf8, 4.8, 0.115, 0.15, 3.0);
+                  spawnAbilitySightline(th.r, th.c, r, c, 0x38bdf8, 4.8);
+                }
+              }
+            }
+          }
+        }
+      } else if (abilityId === 'safe_path_pulse') {
+        const candidates = [];
+        if (selectedSquare && boardState[selectedSquare.r]?.[selectedSquare.c]?.color === actorColor) {
+          candidates.push(selectedSquare);
+        } else {
+          for (let r = 0; r < 8; r++) {
+            for (let c = 0; c < 8; c++) {
+              if (boardState[r][c]?.color === actorColor) candidates.push({ r, c });
+            }
+          }
+        }
+        const markedSafe = new Set();
+        for (const sq of candidates) {
+          const moves = getLegalMovesForPiece(sq.r, sq.c);
+          for (const m of moves) {
+            const k = `${m.r},${m.c}`;
+            if (markedSafe.has(k)) continue;
+            const attackers = getPiecesAttackingSquare(m.r, m.c, enemyColor, boardState);
+            if (attackers.length === 0) {
+              markedSafe.add(k);
+              spawnAbilityRing(m.r, m.c, 0x2ecc71, 4.8, 0.08, 0.12, 3.6);
+            } else if (selectedSquare) {
+              spawnAbilityRing(m.r, m.c, 0xf59e0b, 4.8, 0.09, 0.13, 4.8);
+            }
+          }
+        }
+      } else if (abilityId === 'shockwave_ward') {
+        const waveGeo = new THREE.RingGeometry(0.18, 0.28, 48);
+        waveGeo.rotateX(-Math.PI / 2);
+        const waveMat = new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide
+        });
+        const waveMesh = new THREE.Mesh(waveGeo, waveMat);
+        waveMesh.position.set(0, BOARD_SURFACE_Y + 0.025, 0);
+        abilityVfxGroup.add(waveMesh);
+        activeAbilityPulses.push({
+          mesh: waveMesh,
+          mat: waveMat,
+          life: 1.1,
+          maxLife: 1.1,
+          baseOpacity: 0.92,
+          pulseSpeed: 1,
+          expand: true,
+          endScale: 9.0
+        });
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const defenders = getPiecesAttackingSquare(r, c, actorColor, boardState);
+            if (defenders.length > 0 && boardState[r][c]?.color === actorColor) {
+              spawnAbilityRing(r, c, 0xf97316, 4.8, 0.13, 0.168, 3.2);
+            }
+          }
+        }
+      } else if (abilityId === 'champions_surge') {
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const p = boardState[r][c];
+            if (!p) continue;
+            if (p.color === actorColor && (p.type === 'king' || p.type === 'queen' || p.type === 'rook')) {
+              spawnAbilityRing(r, c, 0xfde047, 5.2, 0.13, 0.175, 4.0);
+            } else if (p.color === enemyColor && (p.type === 'queen' || p.type === 'rook' || p.type === 'king')) {
+              const myAttackers = getPiecesAttackingSquare(r, c, actorColor, boardState);
+              if (myAttackers.length > 0) {
+                spawnAbilityRing(r, c, 0xf59e0b, 5.2, 0.135, 0.175, 4.8);
+                for (const att of myAttackers) {
+                  spawnAbilitySightline(att.r, att.c, r, c, 0xfde047, 5.2);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    function completeTargetedAbilityAt(clickedR, clickedC) {
+      if (!pendingAbilityTarget) return false;
+      const { abilityId, actorColor, targetMode } = pendingAbilityTarget;
+      const enemyColor = actorColor === 'w' ? 'b' : 'w';
+
+      if (abilityId === 'guardian_aura' || targetMode === 'piece') {
+        const targetPiece = boardState[clickedR]?.[clickedC];
+        if (!targetPiece || targetPiece.color !== actorColor) {
+          soundService.playCheck();
+          return false;
+        }
+        activeGuardianShields[actorColor] = { r: clickedR, c: clickedC };
+        rebuildGuardianShieldMeshes();
+        captureEnergyByColor[actorColor] = 0;
+        pendingAbilityTarget = null;
+        soundService.playAbilityActivate('guardian_aura');
+        window.dispatchEvent(new CustomEvent('wizardchess:abilitytarget', { detail: null }));
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:abilityused', {
+            detail: { abilityId: 'guardian_aura', actorColor, r: clickedR, c: clickedC }
+          })
+        );
+        dispatchEnergyUpdate();
+        return true;
+      }
+
+      if (abilityId === 'sentry_beacon' || targetMode === 'square') {
+        clearAbilityVfx();
+        const pos = boardToWorld(clickedR, clickedC);
+        const pillarGeo = new THREE.CylinderGeometry(0.03, 0.08, 0.72, 16, 1, true);
+        const pillarMat = new THREE.MeshBasicMaterial({
+          color: 0xc084fc,
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide
+        });
+        const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+        pillar.position.set(pos.x, BOARD_SURFACE_Y + 0.36, pos.z);
+        abilityVfxGroup.add(pillar);
+        activeAbilityPulses.push({
+          mesh: pillar,
+          mat: pillarMat,
+          life: 5.2,
+          maxLife: 5.2,
+          baseOpacity: 0.65,
+          pulseSpeed: 3.4,
+          expand: false
+        });
+        spawnAbilityRing(clickedR, clickedC, 0xc084fc, 5.2, 0.12, 0.17, 3.8);
+        const enemyAtks = getPiecesAttackingSquare(clickedR, clickedC, enemyColor, boardState);
+        for (const th of enemyAtks) {
+          spawnAbilitySightline(th.r, th.c, clickedR, clickedC, 0xf43f5e, 5.2);
+        }
+        const myDefs = getPiecesAttackingSquare(clickedR, clickedC, actorColor, boardState);
+        for (const df of myDefs) {
+          spawnAbilitySightline(df.r, df.c, clickedR, clickedC, 0x34d399, 5.2);
+        }
+        captureEnergyByColor[actorColor] = 0;
+        pendingAbilityTarget = null;
+        soundService.playAbilityActivate('sentry_beacon');
+        window.dispatchEvent(new CustomEvent('wizardchess:abilitytarget', { detail: null }));
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:abilityused', {
+            detail: { abilityId: 'sentry_beacon', actorColor, r: clickedR, c: clickedC }
+          })
+        );
+        dispatchEnergyUpdate();
+        return true;
+      }
+      return false;
+    }
+
+    function cancelAbilityTargeting() {
+      if (!pendingAbilityTarget) return false;
+      pendingAbilityTarget = null;
+      window.dispatchEvent(new CustomEvent('wizardchess:abilitytarget', { detail: null }));
+      dispatchEnergyUpdate();
+      return true;
+    }
+
+    function activateTacticalAbility(abilityIdInput = '') {
+      if (!isGameStarted || gameOver || isAnimatingMove) {
+        return { ok: false, reason: 'match_not_active' };
+      }
+      const actorColor = gameMode === 'pass_play' ? currentTurn : (playerColor === 'b' ? 'b' : 'w');
+      const abilityId = abilityIdInput || equippedTacticalAbility;
+      if (!abilityId || !TACTICAL_ABILITY_META[abilityId]) {
+        return { ok: false, reason: 'no_ability_equipped' };
+      }
+      if (
+        Array.isArray(liveMatchSettings.disabledAbilities) &&
+        liveMatchSettings.disabledAbilities.includes(abilityId)
+      ) {
+        return { ok: false, reason: 'ability_disabled' };
+      }
+      if ((captureEnergyByColor[actorColor] || 0) < 100) {
+        return { ok: false, reason: 'energy_not_full' };
+      }
+      const meta = TACTICAL_ABILITY_META[abilityId];
+      if (meta.requiresTargeting) {
+        pendingAbilityTarget = {
+          abilityId,
+          actorColor,
+          targetMode: meta.targetMode
+        };
+        soundService.playSelect();
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:abilitytarget', {
+            detail: { ...pendingAbilityTarget }
+          })
+        );
+        dispatchEnergyUpdate();
+        return { ok: true, pendingTarget: true };
+      }
+
+      executeNonTargetedAbility(abilityId, actorColor);
+      captureEnergyByColor[actorColor] = 0;
+      soundService.playAbilityActivate(abilityId);
+      window.dispatchEvent(
+        new CustomEvent('wizardchess:abilityused', {
+          detail: { abilityId, actorColor }
+        })
+      );
+      dispatchEnergyUpdate();
+      return { ok: true, pendingTarget: false };
+    }
+
+    function evaluateKingClashState(inCheckFlag = false) {
+      const clashAllowed = Boolean(liveMatchSettings.kingClashEnabled) && isGameStarted && !gameOver;
+      if (!clashAllowed) {
+        if (kingClashActive) {
+          kingClashActive = false;
+          soundService.setHighStakesMusic(false);
+          window.dispatchEvent(new CustomEvent('wizardchess:kingclash', { detail: { active: false } }));
+        }
+        return false;
+      }
+      let wCount = 0;
+      let bCount = 0;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (p) {
+            if (p.color === 'w') wCount++;
+            else bCount++;
+          }
+        }
+      }
+      const lowMaterial = wCount <= 3 && bCount <= 3 && (wCount + bCount) <= 6;
+      const nextActive = Boolean(soloKingState.active || inCheckFlag || lowMaterial);
+      if (nextActive !== kingClashActive) {
+        kingClashActive = nextActive;
+        soundService.setHighStakesMusic(nextActive);
+        if (nextActive && Date.now() - lastKingClashStingerAt > 3500) {
+          lastKingClashStingerAt = Date.now();
+          soundService.playKingClashStinger();
+        }
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:kingclash', { detail: { active: nextActive } })
+        );
+      }
+      return nextActive;
+    }
+
+    function setTacticalAbility(abilityId) {
+      equippedTacticalAbility = abilityId && TACTICAL_ABILITY_META[abilityId] ? abilityId : '';
+      if (pendingAbilityTarget && pendingAbilityTarget.abilityId !== equippedTacticalAbility) {
+        pendingAbilityTarget = null;
+        window.dispatchEvent(new CustomEvent('wizardchess:abilitytarget', { detail: null }));
+      }
+      dispatchEnergyUpdate();
+      return equippedTacticalAbility;
+    }
+
+    function setLiveMatchSettings(cfg = {}) {
+      if (typeof cfg.captureEnergyPerKill === 'number' && Number.isFinite(cfg.captureEnergyPerKill)) {
+        liveMatchSettings.captureEnergyPerKill = Math.max(10, Math.min(100, Math.floor(cfg.captureEnergyPerKill)));
+      }
+      if (typeof cfg.kingClashEnabled === 'boolean') {
+        liveMatchSettings.kingClashEnabled = cfg.kingClashEnabled;
+      }
+      if (Array.isArray(cfg.disabledAbilities)) {
+        liveMatchSettings.disabledAbilities = [...cfg.disabledAbilities];
+      }
+      evaluateKingClashState(!gameOver && isKingInCheck(currentTurn, boardState));
+      return { ...liveMatchSettings };
+    }
+
+    // Multiplayer State (per-tab token so two tabs on one device never collide)
     let roomCode = null;
-    let playerToken = localStorage.getItem('wizard_chess_token') || '';
+    let playerToken = '';
+    try {
+      playerToken = sessionStorage.getItem('wizard_chess_tab_token') || '';
+    } catch (e) {}
     let roomEventSource = null;
     let roomPollTimer = null;
+    let roomReconnectTimer = null;
+    let rematchInFlight = false;
     let appliedMoveSeq = 0;
     let appliedResetCount = 0;
 
@@ -1642,6 +2715,7 @@ export function initWizardChess() {
     let moveHistory = [];
     let preMoveHighlightTask = null;
     let activeDuelSavedCam = null;
+    let gameOverDispatched = false;
     let checkmateState = {
       active: false,
       bannerVisible: false,
@@ -1662,6 +2736,21 @@ export function initWizardChess() {
       if (overlay) {
         overlay.classList.remove('visible');
       }
+    }
+
+    function dispatchGameOverEvent(detail) {
+      if (gameOverDispatched) return;
+      gameOverDispatched = true;
+      window.dispatchEvent(
+        new CustomEvent('wizardchess:gameover', {
+          detail: {
+            ...detail,
+            playerColor,
+            gameMode,
+            piecesCaptured: playerColor === 'w' ? capturedByWhite : capturedByBlack
+          }
+        })
+      );
     }
 
     function captureBoardSnapshot() {
@@ -1692,8 +2781,9 @@ export function initWizardChess() {
         if (d.mesh) scene.remove(d.mesh);
       }
       shatterDebris.length = 0;
+      clearTransientBattleFx();
       impactFlashLight.intensity = 0;
-      impactFlashLight.visible = false;
+      impactFlashLight.visible = true;
       if (activeDuelSavedCam) {
         camera.position.copy(activeDuelSavedCam.pos);
         orbitControls.target.copy(activeDuelSavedCam.target);
@@ -1709,6 +2799,7 @@ export function initWizardChess() {
       isAnimatingMove = false;
       currentTurn = snap.currentTurn;
       gameOver = snap.gameOver;
+      gameOverDispatched = Boolean(snap.gameOver);
       capturedByWhite = snap.capturedByWhite;
       capturedByBlack = snap.capturedByBlack;
       if (typeof snap.scriptCursor === 'number') {
@@ -1745,7 +2836,11 @@ export function initWizardChess() {
       }
       preMoveHighlightTask = null;
       activeMoveTweens.length = 0;
+      isReplayingMistake = false;
+      lastFatalMistakeContext = null;
+      clearTransientBattleFx();
       clearCheckmateSequence();
+      resetBoardDeformation();
       if (activeDuelSavedCam) {
         camera.position.copy(activeDuelSavedCam.pos);
         orbitControls.target.copy(activeDuelSavedCam.target);
@@ -1759,6 +2854,7 @@ export function initWizardChess() {
       currentTurn = 'w';
       isAnimatingMove = false;
       gameOver = false;
+      gameOverDispatched = false;
       capturedByWhite = 0;
       capturedByBlack = 0;
       moveHistory = [];
@@ -1766,6 +2862,32 @@ export function initWizardChess() {
       if (!preserveScript) {
         scriptCursor = 0;
       }
+
+      soloKingState = {
+        active: false,
+        color: null,
+        movesRemaining: 10,
+        totalMovesUsed: 0
+      };
+      captureEnergyByColor = { w: 0, b: 0 };
+      pendingAbilityTarget = null;
+      activeGuardianShields = { w: null, b: null };
+      clearAbilityVfx();
+      rebuildGuardianShieldMeshes();
+      resetBaselineLighting();
+      window.dispatchEvent(new CustomEvent('wizardchess:abilitytarget', { detail: null }));
+      dispatchEnergyUpdate();
+      const soloKingPill = document.getElementById('solo-king-pill');
+      if (soloKingPill) {
+        soloKingPill.style.display = 'none';
+        soloKingPill.classList.remove('urgent');
+      }
+      const ornamentEl = document.querySelector('.checkmate-ornament');
+      if (ornamentEl) {
+        ornamentEl.textContent = '✦   Sanctum Judgment   ✦';
+      }
+      window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: false } }));
+      window.dispatchEvent(new CustomEvent('wizardchess:replaystate', { detail: { active: false } }));
 
       const backRow = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
       for (let c = 0; c < 8; c++) {
@@ -1789,184 +2911,22 @@ export function initWizardChess() {
     }
 
     // =========================================================================
-    // Legal Chess Move Generation (Including Check Filtering)
+    // Free Chess Move Generation & King Verification (Unified Across All Modes)
     // =========================================================================
     function getPseudoMovesForPiece(r, c, board = boardState) {
-      const piece = board[r][c];
-      if (!piece) return [];
-      const moves = [];
-      const { type, color } = piece;
-      const dir = color === 'w' ? -1 : 1;
-
-      const inBounds = (nr, nc) => nr >= 0 && nr < 8 && nc >= 0 && nc < 8;
-      const addMove = (nr, nc) => {
-        if (!inBounds(nr, nc)) return false;
-        const target = board[nr][nc];
-        if (!target) {
-          moves.push({ r: nr, c: nc, capture: false });
-          return true;
-        } else if (target.color !== color) {
-          moves.push({ r: nr, c: nc, capture: true });
-          return false;
-        }
-        return false;
-      };
-
-      if (type === 'pawn') {
-        if (inBounds(r + dir, c) && !board[r + dir][c]) {
-          moves.push({ r: r + dir, c, capture: false });
-          const startRow = color === 'w' ? 6 : 1;
-          if (r === startRow && !board[r + dir * 2][c]) {
-            moves.push({ r: r + dir * 2, c, capture: false });
-          }
-        }
-        for (const dc of [-1, 1]) {
-          if (inBounds(r + dir, c + dc)) {
-            const target = board[r + dir][c + dc];
-            if (target && target.color !== color) {
-              moves.push({ r: r + dir, c: c + dc, capture: true });
-            }
-          }
-        }
-      } else if (type === 'knight') {
-        const jumps = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
-        for (const [dr, dc] of jumps) addMove(r + dr, c + dc);
-      } else if (type === 'king') {
-        for (let dr = -1; dr <= 1; dr++) {
-          for (let dc = -1; dc <= 1; dc++) {
-            if (dr !== 0 || dc !== 0) addMove(r + dr, c + dc);
-          }
-        }
-      } else {
-        const dirs = [];
-        if (type === 'rook' || type === 'queen') dirs.push([-1,0],[1,0],[0,-1],[0,1]);
-        if (type === 'bishop' || type === 'queen') dirs.push([-1,-1],[-1,1],[1,-1],[1,1]);
-        for (const [dr, dc] of dirs) {
-          for (let step = 1; step < 8; step++) {
-            if (!addMove(r + dr * step, c + dc * step)) break;
-          }
-        }
-      }
-      return moves;
+      return getPseudoMovesRule(r, c, board);
     }
 
     function isKingInCheck(color, board = boardState) {
-      let kingR = -1;
-      let kingC = -1;
-      for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-          const p = board[r][c];
-          if (p && p.color === color && p.type === 'king') {
-            kingR = r;
-            kingC = c;
-            break;
-          }
-        }
-      }
-      if (kingR === -1) return true;
-      const oppColor = color === 'w' ? 'b' : 'w';
-      for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-          const p = board[r][c];
-          if (p && p.color === oppColor) {
-            const oppMoves = getPseudoMovesForPiece(r, c, board);
-            if (oppMoves.some((m) => m.r === kingR && m.c === kingC)) {
-              return true;
-            }
-          }
-        }
-      }
-      return false;
+      return isKingInCheckRule(color, board);
     }
 
     function getLegalMovesForPiece(r, c) {
-      const piece = boardState[r][c];
-      if (!piece) return [];
-      const pseudo = getPseudoMovesForPiece(r, c, boardState);
-      const legal = [];
-      for (const m of pseudo) {
-        const savedTarget = boardState[m.r][m.c];
-        boardState[m.r][m.c] = piece;
-        boardState[r][c] = null;
-        const inCheck = isKingInCheck(piece.color, boardState);
-        boardState[r][c] = piece;
-        boardState[m.r][m.c] = savedTarget;
-        if (!inCheck) legal.push(m);
-      }
-
-      // Castling (Kingside O-O to c=6, Queenside O-O-O to c=2)
-      const homeRow = piece.color === 'w' ? 7 : 0;
-      if (
-        piece.type === 'king' &&
-        !piece.hasMoved &&
-        r === homeRow &&
-        c === 4 &&
-        !isKingInCheck(piece.color, boardState)
-      ) {
-        // Kingside (O-O: King e->g [4->6], Rook h->f [7->5])
-        const kRook = boardState[homeRow][7];
-        if (
-          kRook &&
-          kRook.type === 'rook' &&
-          kRook.color === piece.color &&
-          !kRook.hasMoved &&
-          !boardState[homeRow][5] &&
-          !boardState[homeRow][6]
-        ) {
-          boardState[homeRow][5] = piece;
-          boardState[homeRow][4] = null;
-          const checkF = isKingInCheck(piece.color, boardState);
-          boardState[homeRow][6] = piece;
-          boardState[homeRow][5] = null;
-          const checkG = isKingInCheck(piece.color, boardState);
-          boardState[homeRow][4] = piece;
-          boardState[homeRow][6] = null;
-          if (!checkF && !checkG) {
-            legal.push({ r: homeRow, c: 6, capture: false, castle: 'k', rookFromC: 7, rookToC: 5 });
-          }
-        }
-        // Queenside (O-O-O: King e->c [4->2], Rook a->d [0->3])
-        const qRook = boardState[homeRow][0];
-        if (
-          qRook &&
-          qRook.type === 'rook' &&
-          qRook.color === piece.color &&
-          !qRook.hasMoved &&
-          !boardState[homeRow][1] &&
-          !boardState[homeRow][2] &&
-          !boardState[homeRow][3]
-        ) {
-          boardState[homeRow][3] = piece;
-          boardState[homeRow][4] = null;
-          const checkD = isKingInCheck(piece.color, boardState);
-          boardState[homeRow][2] = piece;
-          boardState[homeRow][3] = null;
-          const checkC = isKingInCheck(piece.color, boardState);
-          boardState[homeRow][4] = piece;
-          boardState[homeRow][2] = null;
-          if (!checkD && !checkC) {
-            legal.push({ r: homeRow, c: 2, capture: false, castle: 'q', rookFromC: 0, rookToC: 3 });
-          }
-        }
-      }
-
-      return legal;
+      return getFreeMovesForPiece(r, c, boardState);
     }
 
     function getAllLegalMoves(color) {
-      const all = [];
-      for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-          const p = boardState[r][c];
-          if (p && p.color === color) {
-            const moves = getLegalMovesForPiece(r, c);
-            for (const m of moves) {
-              all.push({ fromR: r, fromC: c, toR: m.r, toC: m.c, capture: m.capture });
-            }
-          }
-        }
-      }
-      return all;
+      return getAllFreeMoves(color, boardState);
     }
 
     // =========================================================================
@@ -1980,9 +2940,15 @@ export function initWizardChess() {
 
     function showSquareHighlights(r, c, moves) {
       clearSquareHighlights();
+      const themeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+      const customPalette = MOVE_HIGHLIGHT_PALETTES[activeMoveHighlightStyle] || null;
+      const selectCol = customPalette ? customPalette.selectColor : themeCfg.selectColor;
+      const captureCol = customPalette ? customPalette.captureColor : themeCfg.captureColor;
+      const moveDotCol = customPalette ? customPalette.moveDotColor : themeCfg.moveDotColor;
+
       const selGeo = new THREE.RingGeometry(0.115, 0.155, 32);
       selGeo.rotateX(-Math.PI / 2);
-      const selMat = new THREE.MeshBasicMaterial({ color: 0xf5d76e, side: THREE.DoubleSide });
+      const selMat = new THREE.MeshBasicMaterial({ color: selectCol, side: THREE.DoubleSide });
       const selMesh = new THREE.Mesh(selGeo, selMat);
       const selPos = boardToWorld(r, c);
       selMesh.position.set(selPos.x, BOARD_SURFACE_Y + 0.01, selPos.z);
@@ -1993,7 +2959,7 @@ export function initWizardChess() {
         if (m.capture) {
           const capGeo = new THREE.RingGeometry(0.12, 0.16, 32);
           capGeo.rotateX(-Math.PI / 2);
-          const capMat = new THREE.MeshBasicMaterial({ color: 0xe63946, side: THREE.DoubleSide });
+          const capMat = new THREE.MeshBasicMaterial({ color: captureCol, side: THREE.DoubleSide });
           const capMesh = new THREE.Mesh(capGeo, capMat);
           capMesh.position.set(pos.x, BOARD_SURFACE_Y + 0.012, pos.z);
           squareHighlightsGroup.add(capMesh);
@@ -2001,7 +2967,7 @@ export function initWizardChess() {
           const dotGeo = new THREE.CircleGeometry(0.06, 24);
           dotGeo.rotateX(-Math.PI / 2);
           const dotMat = new THREE.MeshBasicMaterial({
-            color: 0x4ea8de,
+            color: moveDotCol,
             transparent: true,
             opacity: 0.85,
             side: THREE.DoubleSide
@@ -2014,41 +2980,567 @@ export function initWizardChess() {
     }
 
     // =========================================================================
-    // Stone Shatter Debris Physics (Shared VBO to avoid mid-attack GPU buffer allocation)
+    // Stone Shatter, Lightning Strikes, Geometric Burst & Move Trail Sparks
     // =========================================================================
     const sharedShardGeo = new THREE.DodecahedronGeometry(1, 0);
+    const sharedTrailSparkGeo = new THREE.OctahedronGeometry(1, 0);
+    const sharedBoardSlabGeo = new THREE.BoxGeometry(1, 0.24, 1);
+    const sharedCrystalSpikeGeo = new THREE.ConeGeometry(0.45, 1.8, 4);
+    const moveTrailSparks = [];
+    const trailMaterialCache = new Map();
+    const captureLightningBolts = [];
+    const captureGeometricPulses = [];
+    const halfBoardDestructionEffects = [];
+    const replayThreatLines = [];
+    let isReplayingMistake = false;
+    let lastFatalMistakeContext = null;
 
-    function spawnStoneShatter(worldPos, color) {
+    function getTrailSparkMaterial(hexColor) {
+      if (trailMaterialCache.has(hexColor)) {
+        return trailMaterialCache.get(hexColor);
+      }
+      const mat = new THREE.MeshBasicMaterial({
+        color: hexColor,
+        transparent: true,
+        opacity: 0.92
+      });
+      trailMaterialCache.set(hexColor, mat);
+      return mat;
+    }
+
+    function clearTransientBattleFx() {
+      for (let i = moveTrailSparks.length - 1; i >= 0; i--) {
+        scene.remove(moveTrailSparks[i].mesh);
+      }
+      moveTrailSparks.length = 0;
+
+      for (let i = captureLightningBolts.length - 1; i >= 0; i--) {
+        const b = captureLightningBolts[i];
+        scene.remove(b.line);
+        b.line.geometry?.dispose?.();
+        b.line.material?.dispose?.();
+      }
+      captureLightningBolts.length = 0;
+
+      for (let i = captureGeometricPulses.length - 1; i >= 0; i--) {
+        const p = captureGeometricPulses[i];
+        scene.remove(p.mesh);
+        p.mesh.geometry?.dispose?.();
+        p.mesh.material?.dispose?.();
+      }
+      captureGeometricPulses.length = 0;
+
+      for (let i = halfBoardDestructionEffects.length - 1; i >= 0; i--) {
+        const eff = halfBoardDestructionEffects[i];
+        scene.remove(eff.group);
+        disposeObjectTree(eff.group);
+      }
+      halfBoardDestructionEffects.length = 0;
+
+      for (let i = replayThreatLines.length - 1; i >= 0; i--) {
+        const tl = replayThreatLines[i];
+        scene.remove(tl);
+        tl.geometry?.dispose?.();
+        tl.material?.dispose?.();
+      }
+      replayThreatLines.length = 0;
+      resetBoardDeformation();
+    }
+
+    function resetBoardDeformation() {
+      boardGroup.position.set(0, 0, 0);
+      boardGroup.rotation.set(0, 0, 0);
+      for (let i = 0; i < boardSquareMeshes.length; i++) {
+        const sq = boardSquareMeshes[i];
+        if (!sq || !sq.userData) continue;
+        const { origX, origY, origZ } = sq.userData;
+        if (typeof origX === 'number' && typeof origY === 'number' && typeof origZ === 'number') {
+          sq.position.set(origX, origY, origZ);
+        }
+        sq.rotation.set(0, 0, 0);
+        sq.scale.set(1, 1, 1);
+      }
+      hemiLight.intensity = 0.62;
+      keyLight.intensity = 2.55;
+      rimLight.intensity = 0.72;
+      southFillLight.intensity = 0.52;
+      applyCathedralLightingBlend(kingClashBlend);
+      epicFinisherState.active = false;
+      epicFinisherState.phase = 'idle';
+      epicFinisherState.defeatedColor = null;
+    }
+
+    function spawnEpicFinisherVfx(worldPos, defeatedColor, primaryHex) {
+      const themeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+      const accentHex = defeatedColor === 'b' ? 0xfde047 : 0xff4d6d;
+      const crimsonHex = 0xe63946;
+      const electricHex = 0xe0f2fe;
+      const halfSpanX = 4.0 * BOARD_SQ_SIZE;
+      const halfDepthZ = 2.0 * BOARD_SQ_SIZE;
+      const zSign = defeatedColor === 'b' ? -1 : defeatedColor === 'w' ? 1 : (worldPos.z < 0 ? -1 : 1);
+      const halfCenterZ = zSign * halfDepthZ;
+
+      // 1. Half-Board Shatter & Scorched Crater Overlay (strictly non-destructive to real boardSquareMeshes & scene lighting)
+      const destGroup = new THREE.Group();
+      const animatedFissures = [];
+      const animatedSpikes = [];
+
+      const scorchGeo = new THREE.PlaneGeometry(halfSpanX * 1.98, halfDepthZ * 1.96);
+      scorchGeo.rotateX(-Math.PI / 2);
+      const scorchMat = new THREE.MeshBasicMaterial({
+        color: 0x0b090d,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
+      const scorchPlate = new THREE.Mesh(scorchGeo, scorchMat);
+      scorchPlate.position.set(0, BOARD_SURFACE_Y + 0.004, halfCenterZ);
+      destGroup.add(scorchPlate);
+      animatedFissures.push({ mat: scorchMat, baseOpacity: 0.72 });
+
+      // Midline Plasma Rift Seam separating intact half from destroyed half (z = 0)
+      const seamPts = [];
+      const seamSegs = 18;
+      for (let s = 0; s <= seamSegs; s++) {
+        const u = s / seamSegs;
+        const sx = -halfSpanX + u * (halfSpanX * 2);
+        const jz = s === 0 || s === seamSegs ? 0 : (Math.random() - 0.5) * 0.14;
+        seamPts.push(new THREE.Vector3(sx, BOARD_SURFACE_Y + 0.015, zSign * 0.04 + jz));
+      }
+      const seamGeo = new THREE.BufferGeometry().setFromPoints(seamPts);
+      const seamMat = new THREE.LineBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.98
+      });
+      destGroup.add(new THREE.Line(seamGeo, seamMat));
+      animatedFissures.push({ mat: seamMat, baseOpacity: 0.98 });
+
+      // 12 Glowing Jagged Fissure Veins + 14 Raised 3D Fracture Crust Strips across the defeated half
+      for (let f = 0; f < 12; f++) {
+        const startX = Math.max(-halfSpanX * 0.9, Math.min(halfSpanX * 0.9, worldPos.x + (Math.random() - 0.5) * 0.45));
+        const startZ = zSign * (0.14 + Math.random() * (halfDepthZ * 1.65));
+        const ang = (Math.random() - 0.5) * Math.PI * 1.4;
+        const len = 0.55 + Math.random() * 0.95;
+        const fPts = [];
+        const fSegs = 6;
+        for (let s = 0; s <= fSegs; s++) {
+          const u = s / fSegs;
+          const fx = Math.max(-halfSpanX * 0.96, Math.min(halfSpanX * 0.96, startX + Math.cos(ang) * len * u + (Math.random() - 0.5) * 0.09));
+          const rawZ = startZ + Math.sin(ang) * len * u * 0.65 + (Math.random() - 0.5) * 0.09;
+          const fz = zSign < 0
+            ? Math.max(-halfSpanX * 0.96, Math.min(-0.04, rawZ))
+            : Math.min(halfSpanX * 0.96, Math.max(0.04, rawZ));
+          fPts.push(new THREE.Vector3(fx, BOARD_SURFACE_Y + 0.014, fz));
+        }
+        const veinGeo = new THREE.BufferGeometry().setFromPoints(fPts);
+        const veinMat = new THREE.LineBasicMaterial({
+          color: f % 2 === 0 ? crimsonHex : accentHex,
+          transparent: true,
+          opacity: 0.96
+        });
+        destGroup.add(new THREE.Line(veinGeo, veinMat));
+        animatedFissures.push({ mat: veinMat, baseOpacity: 0.96 });
+      }
+
+      for (let st = 0; st < 14; st++) {
+        const rx = (Math.random() * 2 - 1) * (halfSpanX * 0.88);
+        const rz = zSign * (0.12 + Math.random() * (halfDepthZ * 1.78));
+        const stripGeo = new THREE.BoxGeometry(0.18 + Math.random() * 0.24, 0.016, 0.032 + Math.random() * 0.028);
+        const stripMat = new THREE.MeshStandardMaterial({
+          color: st % 2 === 0 ? themeCfg.darkColor : 0x1e1620,
+          emissive: st % 3 === 0 ? crimsonHex : primaryHex,
+          emissiveIntensity: 0.85,
+          roughness: 0.4,
+          metalness: 0.3,
+          transparent: true,
+          opacity: 0.94
+        });
+        const stripMesh = new THREE.Mesh(stripGeo, stripMat);
+        stripMesh.position.set(rx, BOARD_SURFACE_Y + 0.011, rz);
+        stripMesh.rotation.set(
+          (Math.random() - 0.5) * 0.35,
+          Math.random() * Math.PI,
+          (Math.random() - 0.5) * 0.35
+        );
+        destGroup.add(stripMesh);
+        animatedFissures.push({ mat: stripMat, baseOpacity: 0.94 });
+      }
+
+      // 12 Erupting Geometric Destruction Crystal Spikes bursting out of the half-board cracks
+      for (let sp = 0; sp < 12; sp++) {
+        const spikeX = (Math.random() * 2 - 1) * (halfSpanX * 0.86);
+        const spikeZ = zSign * (0.15 + Math.random() * (halfDepthZ * 1.72));
+        const sMat = new THREE.MeshStandardMaterial({
+          color: sp % 2 === 0 ? crimsonHex : accentHex,
+          emissive: sp % 3 === 0 ? primaryHex : crimsonHex,
+          emissiveIntensity: 0.72,
+          roughness: 0.22,
+          metalness: 0.65,
+          transparent: true,
+          opacity: 0.92
+        });
+        const spikeMesh = new THREE.Mesh(sharedCrystalSpikeGeo, sMat);
+        const sc = 0.09 + Math.random() * 0.11;
+        spikeMesh.scale.set(sc, sc * (1.2 + Math.random() * 0.9), sc);
+        spikeMesh.position.set(spikeX, BOARD_SURFACE_Y + sc * 0.72, spikeZ);
+        spikeMesh.rotation.set(
+          (Math.random() - 0.5) * 0.55,
+          Math.random() * Math.PI * 2,
+          (Math.random() - 0.5) * 0.55
+        );
+        destGroup.add(spikeMesh);
+        animatedSpikes.push({
+          mesh: spikeMesh,
+          mat: sMat,
+          baseScaleX: sc,
+          baseScaleY: sc * (1.2 + Math.random() * 0.9),
+          spinY: (Math.random() > 0.5 ? 1 : -1) * (1.8 + Math.random() * 2.4)
+        });
+      }
+
+      scene.add(destGroup);
+      halfBoardDestructionEffects.push({
+        group: destGroup,
+        fissures: animatedFissures,
+        spikes: animatedSpikes,
+        life: 2.35,
+        maxLife: 2.35
+      });
+
+      // 2. 28 Physical Exploding Marble/Obsidian Half-Board Tile Slab Chunks blasting skyward
+      const lightSlabMat = getTrailSparkMaterial(themeCfg.lightColor);
+      const darkSlabMat = getTrailSparkMaterial(themeCfg.darkColor);
+      const emberCoreMat = getTrailSparkMaterial(crimsonHex);
+      for (let i = 0; i < 28; i++) {
+        const slabSize = 0.08 + Math.random() * 0.075;
+        const slabMat = i % 5 === 0 ? emberCoreMat : i % 2 === 0 ? lightSlabMat : darkSlabMat;
+        const slab = new THREE.Mesh(sharedBoardSlabGeo, slabMat);
+        slab.scale.set(slabSize, slabSize * (0.9 + Math.random() * 0.5), slabSize * (0.8 + Math.random() * 0.45));
+        const sx = (Math.random() * 2 - 1) * (halfSpanX * 0.90);
+        const sz = zSign * (0.08 + Math.random() * (halfDepthZ * 1.85));
+        slab.position.set(sx, BOARD_SURFACE_Y + 0.04 + Math.random() * 0.14, sz);
+        slab.castShadow = true;
+        scene.add(slab);
+        const outAng = Math.atan2(sz - worldPos.z, sx - worldPos.x) + (Math.random() - 0.5) * 0.7;
+        const outSpd = 0.8 + Math.random() * 1.9;
+        shatterDebris.push({
+          mesh: slab,
+          baseScale: slabSize,
+          vel: new THREE.Vector3(Math.cos(outAng) * outSpd, 2.2 + Math.random() * 2.6, Math.sin(outAng) * outSpd),
+          rotVel: new THREE.Vector3(Math.random() * 11, Math.random() * 11, Math.random() * 11),
+          life: 2.4
+        });
+      }
+
+      // 3. Multi-Strike Sky-to-Half-Board Branching Lightning Storm (16 Main Bolts + 12 Sub-Forks)
+      const totalBolts = 16;
+      for (let b = 0; b < totalBolts; b++) {
+        const segments = 7;
+        const pts = [];
+        const isCenterStrike = b < 6;
+        const endX = isCenterStrike
+          ? worldPos.x + (Math.random() - 0.5) * 0.42
+          : (Math.random() * 2 - 1) * (halfSpanX * 0.88);
+        const endZ = isCenterStrike
+          ? worldPos.z + (Math.random() - 0.5) * 0.42
+          : zSign * (0.14 + Math.random() * (halfDepthZ * 1.75));
+        const topX = endX + (Math.random() - 0.5) * 0.45;
+        const topZ = endZ + (Math.random() - 0.5) * 0.45;
+        const boltHeight = 1.75 + Math.random() * 0.75;
+
+        for (let s = 0; s <= segments; s++) {
+          const u = s / segments;
+          const jitter = s === 0 || s === segments ? 0 : 0.14 * Math.sin(u * Math.PI);
+          pts.push(
+            new THREE.Vector3(
+              topX + (endX - topX) * u + (Math.random() - 0.5) * jitter * 2,
+              BOARD_SURFACE_Y + 0.03 + (1 - u) * boltHeight,
+              topZ + (endZ - topZ) * u + (Math.random() - 0.5) * jitter * 2
+            )
+          );
+        }
+        const boltColor = b % 4 === 0 ? electricHex : b % 3 === 0 ? accentHex : b % 2 === 0 ? primaryHex : crimsonHex;
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const lineMat = new THREE.LineBasicMaterial({
+          color: boltColor,
+          transparent: true,
+          opacity: 0.98
+        });
+        const line = new THREE.Line(lineGeo, lineMat);
+        scene.add(line);
+        captureLightningBolts.push({ line, life: 0.82, maxLife: 0.82 });
+
+        // Branching sub-fork off mid-bolt
+        if (b < 12) {
+          const forkMid = pts[3];
+          const forkPts = [
+            forkMid.clone(),
+            new THREE.Vector3(
+              forkMid.x + (Math.random() - 0.5) * 0.24,
+              forkMid.y - 0.34,
+              forkMid.z + (Math.random() - 0.5) * 0.24
+            ),
+            new THREE.Vector3(
+              forkMid.x + (Math.random() - 0.5) * 0.42,
+              BOARD_SURFACE_Y + 0.03,
+              forkMid.z + (Math.random() - 0.5) * 0.42
+            )
+          ];
+          const forkGeo = new THREE.BufferGeometry().setFromPoints(forkPts);
+          const forkMat = new THREE.LineBasicMaterial({
+            color: b % 2 === 0 ? accentHex : electricHex,
+            transparent: true,
+            opacity: 0.92
+          });
+          const forkLine = new THREE.Line(forkGeo, forkMat);
+          scene.add(forkLine);
+          captureLightningBolts.push({ line: forkLine, life: 0.68, maxLife: 0.68 });
+        }
+      }
+
+      // 4. Hexagonal Geometric Shatter Ring + Triple Concentric Shockwaves across the Half-Board
+      const ringSpecs = [
+        { color: electricHex, life: 0.92, start: 0.6, end: 6.4, spin: 2.8, y: BOARD_SURFACE_Y + 0.026, segs: 40 },
+        { color: accentHex, life: 0.80, start: 0.45, end: 5.4, spin: -3.2, y: BOARD_SURFACE_Y + 0.023, segs: 6 },
+        { color: crimsonHex, life: 0.68, start: 0.35, end: 4.5, spin: 4.0, y: BOARD_SURFACE_Y + 0.020, segs: 36 },
+        { color: primaryHex, life: 0.56, start: 0.28, end: 3.4, spin: -4.8, y: BOARD_SURFACE_Y + 0.018, segs: 8 }
+      ];
+      for (const spec of ringSpecs) {
+        const ringGeo = new THREE.RingGeometry(0.08, 0.138, spec.segs);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: spec.color,
+          transparent: true,
+          opacity: 0.95,
+          side: THREE.DoubleSide
+        });
+        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+        ringMesh.position.set(worldPos.x, spec.y, worldPos.z);
+        scene.add(ringMesh);
+        captureGeometricPulses.push({
+          mesh: ringMesh,
+          life: spec.life,
+          maxLife: spec.life,
+          startScale: spec.start,
+          endScale: spec.end,
+          spinSpeed: spec.spin,
+          isWireShell: false
+        });
+      }
+
+      // 5. High-Density Golden, Crimson & Electric Battle Sparks
+      const goldSparkMat = getTrailSparkMaterial(accentHex);
+      const crimsonSparkMat = getTrailSparkMaterial(crimsonHex);
+      const electricSparkMat = getTrailSparkMaterial(electricHex);
+      for (let i = 0; i < 34; i++) {
+        const sz = 0.018 + Math.random() * 0.026;
+        const matChoice = i % 4 === 0 ? electricSparkMat : i % 2 === 0 ? goldSparkMat : crimsonSparkMat;
+        const frag = new THREE.Mesh(sharedTrailSparkGeo, matChoice);
+        frag.scale.setScalar(sz);
+        frag.position.set(
+          (i < 16 ? worldPos.x : 0) + (Math.random() - 0.5) * (i < 16 ? 0.30 : halfSpanX * 1.6),
+          BOARD_SURFACE_Y + 0.12 + Math.random() * 0.35,
+          (i < 16 ? worldPos.z : halfCenterZ) + (Math.random() - 0.5) * (i < 16 ? 0.30 : halfDepthZ * 1.5)
+        );
+        scene.add(frag);
+        const ang = (i / 34) * Math.PI * 2 + Math.random() * 0.25;
+        const spd = 1.6 + Math.random() * 2.4;
+        shatterDebris.push({
+          mesh: frag,
+          baseScale: sz,
+          vel: new THREE.Vector3(Math.cos(ang) * spd, 1.9 + Math.random() * 2.5, Math.sin(ang) * spd),
+          rotVel: new THREE.Vector3(Math.random() * 10, Math.random() * 10, Math.random() * 10),
+          life: 2.25
+        });
+      }
+
+      impactFlashLight.color.setHex(accentHex);
+      impactFlashLight.position.set(worldPos.x, BOARD_SURFACE_Y + 0.75, worldPos.z);
+      impactFlashLight.intensity = 11.5;
+    }
+
+    function updateEpicBoardFinisher(progress, impactWorldPos) {
+      // Strictly preserves base Chiaroscuro lighting, boardGroup orientation, and camera aspect;
+      // applies only a bounded, 100%-reversible vertical seismic tile shudder on the defeated half that settles cleanly to exact origY
+      const clamped = Math.max(0, Math.min(1, progress));
+      if (clamped < 0.42) {
+        impactFlashLight.position.set(impactWorldPos.x, BOARD_SURFACE_Y + 0.72, impactWorldPos.z);
+        impactFlashLight.intensity = Math.max(impactFlashLight.intensity, 7.2 * (1 - clamped / 0.42));
+      }
+
+      const defeatedCol = epicFinisherState.defeatedColor;
+      const tremorEnvelope = clamped < 0.78 ? Math.sin((clamped / 0.78) * Math.PI) * (1 - clamped * 0.35) : 0;
+      for (let i = 0; i < boardSquareMeshes.length; i++) {
+        const sq = boardSquareMeshes[i];
+        if (!sq || !sq.userData) continue;
+        const { r, c, origX, origY, origZ } = sq.userData;
+        if (typeof origX !== 'number' || typeof origY !== 'number' || typeof origZ !== 'number') continue;
+        const onDefeatedHalf = defeatedCol === 'b' ? r <= 3 : defeatedCol === 'w' ? r >= 4 : true;
+        if (onDefeatedHalf && tremorEnvelope > 0.001) {
+          const wave = Math.sin(clamped * Math.PI * 10 + r * 0.9 + c * 0.7);
+          const drop = -0.020 * tremorEnvelope * (0.5 + 0.5 * Math.abs(wave));
+          sq.position.set(origX, origY + drop, origZ);
+        } else {
+          sq.position.set(origX, origY, origZ);
+        }
+        sq.rotation.set(0, 0, 0);
+        sq.scale.set(1, 1, 1);
+      }
+    }
+
+    function spawnMoveTrailSpark(worldPos, styleId) {
+      const cfg = MOVE_TRAIL_CONFIGS[styleId];
+      if (!cfg) return;
+      if (moveTrailSparks.length >= 48) {
+        const oldest = moveTrailSparks.shift();
+        if (oldest?.mesh) scene.remove(oldest.mesh);
+      }
+      const useAccent = Math.random() < 0.36;
+      const mat = getTrailSparkMaterial(useAccent ? cfg.accent : cfg.color);
+      const mesh = new THREE.Mesh(sharedTrailSparkGeo, mat);
+      const sz = cfg.size * (0.72 + Math.random() * 0.65);
+      mesh.scale.setScalar(sz);
+      mesh.position.set(
+        worldPos.x + (Math.random() - 0.5) * 0.09,
+        worldPos.y + 0.035 + Math.random() * 0.09,
+        worldPos.z + (Math.random() - 0.5) * 0.09
+      );
+      scene.add(mesh);
+      moveTrailSparks.push({
+        mesh,
+        baseScale: sz,
+        vel: new THREE.Vector3(
+          (Math.random() - 0.5) * cfg.speed,
+          0.32 + Math.random() * cfg.speed * 0.9,
+          (Math.random() - 0.5) * cfg.speed
+        ),
+        life: 0.44 + Math.random() * 0.22,
+        maxLife: 0.66
+      });
+    }
+
+    function spawnCaptureLightningAndBurst(worldPos, primaryHex, accentHex, isKingKill = false) {
+      const boltCount = isKingKill ? 6 : 4;
+      const maxHeight = isKingKill ? 1.25 : 0.92;
+      const maxRadius = isKingKill ? 0.42 : 0.28;
+
+      // 1. 3D Jagged Electric Lightning Bolts striking the victim
+      for (let b = 0; b < boltCount; b++) {
+        const segments = 6;
+        const pts = [];
+        const ang = (b / boltCount) * Math.PI * 2 + Math.random() * 0.6;
+        const startX = worldPos.x + Math.cos(ang) * (0.04 + Math.random() * 0.14);
+        const startZ = worldPos.z + Math.sin(ang) * (0.04 + Math.random() * 0.14);
+        const endX = worldPos.x + Math.cos(ang) * (0.06 + Math.random() * maxRadius);
+        const endZ = worldPos.z + Math.sin(ang) * (0.06 + Math.random() * maxRadius);
+        for (let s = 0; s <= segments; s++) {
+          const u = s / segments;
+          const jitter = s === 0 || s === segments ? 0 : 0.095 * Math.sin(u * Math.PI);
+          pts.push(
+            new THREE.Vector3(
+              startX + (endX - startX) * u + (Math.random() - 0.5) * jitter * 2,
+              BOARD_SURFACE_Y + 0.03 + (1 - u) * maxHeight + (Math.random() - 0.5) * 0.06,
+              startZ + (endZ - startZ) * u + (Math.random() - 0.5) * jitter * 2
+            )
+          );
+        }
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const lineMat = new THREE.LineBasicMaterial({
+          color: b % 2 === 0 ? accentHex : primaryHex,
+          transparent: true,
+          opacity: 0.98
+        });
+        const line = new THREE.Line(lineGeo, lineMat);
+        scene.add(line);
+        captureLightningBolts.push({
+          line,
+          life: isKingKill ? 0.48 : 0.34,
+          maxLife: isKingKill ? 0.48 : 0.34
+        });
+      }
+
+      // 2. Expanding Geometric Shockwave Ring on the Board
+      const ringGeo = new THREE.RingGeometry(0.06, 0.11, 24);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: primaryHex,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide
+      });
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      ringMesh.position.set(worldPos.x, BOARD_SURFACE_Y + 0.018, worldPos.z);
+      scene.add(ringMesh);
+      captureGeometricPulses.push({
+        mesh: ringMesh,
+        life: isKingKill ? 0.56 : 0.42,
+        maxLife: isKingKill ? 0.56 : 0.42,
+        startScale: 0.55,
+        endScale: isKingKill ? 3.8 : 2.7,
+        spinSpeed: 2.2,
+        isWireShell: false
+      });
+    }
+
+    function spawnStoneShatter(worldPos, color, isKingKill = false) {
       const mat = color === 'w' ? whitePieceMat : blackPieceMat;
-      for (let i = 0; i < 32; i++) {
-        const sz = 0.024 + Math.random() * 0.048;
-        const frag = new THREE.Mesh(sharedShardGeo, mat);
+      const themeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+      const fxSparkHex = CAPTURE_FX_SPARKS[activeCaptureFx] ?? themeCfg.sparkColor;
+      const primaryFxHex = fxSparkHex || themeCfg.flashColor || 0xf5d76e;
+      const accentFxHex =
+        activeCaptureFx === 'arcane_nova'
+          ? 0xe0f2fe
+          : activeCaptureFx === 'ember_vortex'
+          ? 0xfef08a
+          : activeCaptureFx === 'celestial_shatter'
+          ? 0xffffff
+          : 0x93c5fd;
+      const sparkMat = getTrailSparkMaterial(primaryFxHex);
+      const accentSparkMat = getTrailSparkMaterial(accentFxHex);
+
+      const totalCount = isKingKill ? 44 : 34;
+      for (let i = 0; i < totalCount; i++) {
+        const useSpark = i % 3 === 0;
+        const sz = useSpark ? 0.017 + Math.random() * 0.022 : 0.024 + Math.random() * 0.048;
+        const frag = new THREE.Mesh(
+          useSpark ? sharedTrailSparkGeo : sharedShardGeo,
+          useSpark ? (i % 6 === 0 ? accentSparkMat : sparkMat) : mat
+        );
         frag.scale.setScalar(sz);
         frag.position.set(
           worldPos.x + (Math.random() - 0.5) * 0.16,
           worldPos.y + 0.10 + Math.random() * 0.28,
           worldPos.z + (Math.random() - 0.5) * 0.16
         );
-        frag.castShadow = true;
+        frag.castShadow = !useSpark;
         scene.add(frag);
+        const velBoost = isKingKill ? 1.32 : 1.0;
         shatterDebris.push({
           mesh: frag,
           baseScale: sz,
           vel: new THREE.Vector3(
-            (Math.random() - 0.5) * 2.2,
-            1.2 + Math.random() * 2.0,
-            (Math.random() - 0.5) * 2.2
+            (Math.random() - 0.5) * 2.4 * velBoost,
+            (1.25 + Math.random() * 2.15) * velBoost,
+            (Math.random() - 0.5) * 2.4 * velBoost
           ),
           rotVel: new THREE.Vector3(
             Math.random() * 9,
             Math.random() * 9,
             Math.random() * 9
           ),
-          life: 2.2
+          life: isKingKill ? 2.45 : 2.15
         });
       }
-      impactFlashLight.position.set(worldPos.x, worldPos.y + 0.4, worldPos.z);
-      impactFlashLight.intensity = 7.5;
+
+      spawnCaptureLightningAndBurst(worldPos, primaryFxHex, accentFxHex, isKingKill);
+      soundService.playLightningImpact(isKingKill);
+      impactFlashLight.color.setHex(primaryFxHex);
+      impactFlashLight.position.set(worldPos.x, worldPos.y + 0.42, worldPos.z);
+      impactFlashLight.intensity = isKingKill ? 10.5 : 8.2;
     }
 
     // =========================================================================
@@ -2131,6 +3623,48 @@ export function initWizardChess() {
 
       const captured = targetOnDest;
       const isCapture = Boolean(captured);
+      const guardianShieldDeflected = Boolean(
+        isCapture &&
+        captured &&
+        !options.isReplay &&
+        activeGuardianShields[captured.color] &&
+        activeGuardianShields[captured.color].r === toR &&
+        activeGuardianShields[captured.color].c === toC
+      );
+      let isEpicFinisher = false;
+      if (isCapture && captured && !guardianShieldDeflected) {
+        if (captured.type === 'king') {
+          isEpicFinisher = true;
+        } else {
+          const simBoard = boardState.map((row) =>
+            row.map((cell) =>
+              cell ? { type: cell.type, color: cell.color, hasMoved: cell.hasMoved } : null
+            )
+          );
+          simBoard[fromR][fromC] = null;
+          simBoard[toR][toC] = {
+            type: piece.type === 'pawn' && (toR === 0 || toR === 7) ? 'queen' : piece.type,
+            color: piece.color,
+            hasMoved: true
+          };
+          let enemyRemainingAfter = 0;
+          for (let sr = 0; sr < 8; sr++) {
+            for (let sc = 0; sc < 8; sc++) {
+              if (simBoard[sr][sc] && simBoard[sr][sc].color === captured.color) {
+                enemyRemainingAfter += 1;
+              }
+            }
+          }
+          const defenderOutcome = verifyBoardOutcome(captured.color, simBoard);
+          if (
+            enemyRemainingAfter === 0 ||
+            defenderOutcome.status === 'king_captured' ||
+            defenderOutcome.status === 'checkmate'
+          ) {
+            isEpicFinisher = true;
+          }
+        }
+      }
       isAnimatingMove = true;
       activeCamTransition = null;
       clearSquareHighlights();
@@ -2158,6 +3692,7 @@ export function initWizardChess() {
       const moveHeading = Math.atan2(dx, dz);
       piece.mesh.rotation.y = moveHeading;
       playPieceClip(piece, 'Move', true, 0.10);
+      soundService.playStoneSlide();
 
       // Detect Castling (King moves 2 files horizontally: e1->g1/c1 or e8->g8/c8) and animate the Rook simultaneously
       const isCastling = piece.type === 'king' && fromR === toR && Math.abs(toC - fromC) === 2;
@@ -2441,7 +3976,7 @@ export function initWizardChess() {
         : stdMoveDuration;
       const tContact = isCapture ? (tApproach + CONTACT_CLIP_TIME / atkProfile.timeScale) : stdMoveDuration;
       const tImpact = isCapture ? (tApproach + BLOW_CLIP_TIME / atkProfile.timeScale) : stdMoveDuration;
-      const tStrikeDone = isCapture ? (tImpact + 0.48) : stdMoveDuration;
+      const tStrikeDone = isCapture ? (tImpact + (isEpicFinisher ? 1.45 : 0.48)) : stdMoveDuration;
       // Slower, distance-aware post-attack camera return (~1.30s - 1.60s instead of 0.64s)
       const camReturnDist = savedCamPos.distanceTo(duelCamClose);
       const returnDuration = isCapture ? Number((1.18 + Math.min(0.42, camReturnDist * 0.10)).toFixed(3)) : 0;
@@ -2464,6 +3999,7 @@ export function initWizardChess() {
       }
 
       let elapsed = 0;
+      let trailSpawnAccum = 0;
       let attackAnimStarted = false;
       let defenderFlinchTriggered = false;
       let shatterTriggered = false;
@@ -2474,12 +4010,52 @@ export function initWizardChess() {
       let prevPiecePos = piece.mesh.position.clone();
 
       function finishMove() {
+        resetBoardDeformation();
         resetBystandersToHome();
+
+        if (guardianShieldDeflected && captured) {
+          boardState[fromR][fromC] = piece;
+          boardState[toR][toC] = captured;
+          piece.r = fromR;
+          piece.c = fromC;
+          if (piece.mesh) {
+            piece.mesh.position.copy(startPos);
+            piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
+          }
+          playPieceClip(piece, 'Idle', true, 0.18);
+          if (captured.mesh) {
+            captured.mesh.position.copy(endPos);
+            captured.mesh.rotation.y = captured.color === 'w' ? Math.PI : 0;
+          }
+          playPieceClip(captured, 'Idle', true, 0.18);
+          activeGuardianShields[captured.color] = null;
+          rebuildGuardianShieldMeshes();
+          activeDuelSavedCam = null;
+          camera.position.copy(savedCamPos);
+          orbitControls.target.copy(savedTarget);
+          orbitControls.enabled = true;
+          orbitControls.update();
+          currentTurn = currentTurn === 'w' ? 'b' : 'w';
+          isAnimatingMove = false;
+          updateTurnUI();
+          dispatchEnergyUpdate();
+          maybeScheduleAIMove();
+          return;
+        }
+
         boardState[fromR][fromC] = null;
         boardState[toR][toC] = piece;
         piece.r = toR;
         piece.c = toC;
         piece.hasMoved = true;
+
+        if (
+          activeGuardianShields[piece.color] &&
+          activeGuardianShields[piece.color].r === fromR &&
+          activeGuardianShields[piece.color].c === fromC
+        ) {
+          activeGuardianShields[piece.color] = { r: toR, c: toC };
+        }
 
         if (isCastling && castleRook) {
           boardState[fromR][castleRookFromC] = null;
@@ -2505,25 +4081,132 @@ export function initWizardChess() {
           piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
           playPieceClip(piece, 'Idle', true, 0.18);
         }
+        rebuildGuardianShieldMeshes();
 
         if (isCapture) {
           if (piece.color === 'w') capturedByWhite += 1;
           else capturedByBlack += 1;
+          if (!options.isReplay && captured) {
+            const gain = Math.max(10, Math.min(100, Number(liveMatchSettings.captureEnergyPerKill) || 34));
+            const prevE = captureEnergyByColor[piece.color] || 0;
+            const nextE = Math.min(100, prevE + gain);
+            captureEnergyByColor[piece.color] = nextE;
+            if (prevE < 100 && nextE >= 100) {
+              soundService.playEnergyCharged();
+            }
+          }
           activeDuelSavedCam = null;
           camera.position.copy(savedCamPos);
           orbitControls.target.copy(savedTarget);
           orbitControls.enabled = true;
           orbitControls.update();
+        } else {
+          soundService.playMove();
+        }
+
+        // -------------------------------------------------------------
+        // 1. Direct King Capture Check (Takes Priority Over All Rules)
+        // -------------------------------------------------------------
+        const capturedWasKing = Boolean(captured && captured.type === 'king');
+        const whiteHasKing = hasKingOnBoard('w', boardState);
+        const blackHasKing = hasKingOnBoard('b', boardState);
+        if (capturedWasKing || !whiteHasKing || !blackHasKing) {
+          const winnerCol = !blackHasKing ? 'w' : !whiteHasKing ? 'b' : piece.color;
+          const defeatedCol = winnerCol === 'w' ? 'b' : 'w';
+          currentTurn = defeatedCol;
+          isAnimatingMove = false;
+          if (!options.isReplay) {
+            const preEntry = moveHistory[moveHistory.length - 1];
+            const prevBlunder = moveHistory.length >= 2 ? moveHistory[moveHistory.length - 2]?.move : null;
+            lastFatalMistakeContext = {
+              reason: 'king_captured',
+              winnerColor: winnerCol,
+              defeatedColor: defeatedCol,
+              preFatalSnapshot: preEntry?.snapshot || null,
+              fatalMove: { fromR, fromC, toR, toC, color: piece.color },
+              kingSquare: { r: toR, c: toC },
+              blunderMove: prevBlunder && prevBlunder.color === defeatedCol ? { ...prevBlunder } : null
+            };
+          }
+          triggerKingCapturedEnd(winnerCol, defeatedCol);
+          updateTurnUI();
+          return;
+        }
+
+        // -------------------------------------------------------------
+        // 2. Solo King Rule (10 Moves Limit)
+        // -------------------------------------------------------------
+        let whiteCount = 0;
+        let blackCount = 0;
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const p = boardState[r][c];
+            if (p) {
+              if (p.color === 'w') whiteCount++;
+              else if (p.color === 'b') blackCount++;
+            }
+          }
+        }
+
+        let soloKingEnded = false;
+        if (whiteCount === 1 && blackCount === 1) {
+          gameOver = true;
+          triggerSoloKingEnd('both');
+          soloKingEnded = true;
+        } else if (whiteCount === 1 && blackCount > 1) {
+          if (!soloKingState.active || soloKingState.color !== 'w') {
+            soloKingState.active = true;
+            soloKingState.color = 'w';
+            soloKingState.movesRemaining = 10;
+            soloKingState.totalMovesUsed = 0;
+          } else if (piece.color === 'w') {
+            soloKingState.movesRemaining = Math.max(0, soloKingState.movesRemaining - 1);
+            soloKingState.totalMovesUsed += 1;
+            if (soloKingState.movesRemaining <= 0) {
+              triggerSoloKingEnd('w');
+              soloKingEnded = true;
+            }
+          }
+        } else if (blackCount === 1 && whiteCount > 1) {
+          if (!soloKingState.active || soloKingState.color !== 'b') {
+            soloKingState.active = true;
+            soloKingState.color = 'b';
+            soloKingState.movesRemaining = 10;
+            soloKingState.totalMovesUsed = 0;
+          } else if (piece.color === 'b') {
+            soloKingState.movesRemaining = Math.max(0, soloKingState.movesRemaining - 1);
+            soloKingState.totalMovesUsed += 1;
+            if (soloKingState.movesRemaining <= 0) {
+              triggerSoloKingEnd('b');
+              soloKingEnded = true;
+            }
+          }
+        } else {
+          soloKingState.active = false;
+          soloKingState.color = null;
+          soloKingState.movesRemaining = 10;
+          soloKingState.totalMovesUsed = 0;
         }
 
         currentTurn = currentTurn === 'w' ? 'b' : 'w';
         isAnimatingMove = false;
         updateTurnUI();
-        maybeScheduleAIMove();
+        dispatchEnergyUpdate();
+        if (!soloKingEnded && !gameOver) {
+          maybeScheduleAIMove();
+        }
       }
 
       function stepMove(dt) {
         elapsed += dt;
+        const trailCfg = MOVE_TRAIL_CONFIGS[activeMoveTrail];
+        if (trailCfg && piece.mesh) {
+          trailSpawnAccum += dt;
+          if (trailSpawnAccum >= trailCfg.rate) {
+            trailSpawnAccum = 0;
+            spawnMoveTrailSpark(piece.mesh.position, activeMoveTrail);
+          }
+        }
 
         if (!isCapture) {
           const u = Math.min(1, elapsed / totalDuration);
@@ -2609,7 +4292,8 @@ export function initWizardChess() {
                   (atkClipTime - SWING_START_CLIP_TIME) / Math.max(0.05, BLOW_CLIP_TIME - SWING_START_CLIP_TIME)
                 );
                 lungeOffset =
-                  stalkLead + Math.sin(slashPhase * Math.PI * 0.85) * Math.max(0.018, atkProfile.maxLunge - stalkLead);
+                  stalkLead +
+                  Math.sin(slashPhase * Math.PI * 0.85) * Math.max(0.018, atkProfile.maxLunge - stalkLead);
               }
               piece.mesh.position.set(
                 strikePos.x + dirX * lungeOffset,
@@ -2646,51 +4330,93 @@ export function initWizardChess() {
               defenderFlinchTriggered = true;
               if (captured) {
                 playPieceClip(captured, 'Shatter', false, 0.04);
+                soundService.playStoneCrack();
                 impactFlashLight.position.set(
                   endPos.x - dirX * 0.08,
                   BOARD_SURFACE_Y + 0.28,
                   endPos.z - dirZ * 0.08
                 );
-                impactFlashLight.intensity = 4.5;
+                impactFlashLight.intensity = isEpicFinisher ? 6.8 : 4.5;
               }
             }
 
-            // Blow Burst: after visible weapon impact & follow-through, defender explodes into stone shards!
+            // Blow Burst: after visible weapon impact & follow-through, defender explodes (or deflects if Guardian Shielded!)
             if (!shatterTriggered && (atkClipTime >= BLOW_CLIP_TIME || elapsed >= tImpact + 0.06)) {
               shatterTriggered = true;
               impactActualTime = elapsed;
               postShatterPiecePos.copy(piece.mesh.position);
-              if (captured && captured.mesh) {
+              if (guardianShieldDeflected && captured && captured.mesh) {
+                activeGuardianShields[captured.color] = null;
+                rebuildGuardianShieldMeshes();
+                spawnGuardianDeflectVfx(endPos);
+                soundService.playGuardianDeflect();
+                window.dispatchEvent(
+                  new CustomEvent('wizardchess:guardiandeflect', {
+                    detail: {
+                      defenderColor: captured.color,
+                      attackerColor: piece.color,
+                      r: toR,
+                      c: toC
+                    }
+                  })
+                );
+              } else if (captured && captured.mesh) {
                 const shatterOrigin = captured.mesh.position.clone();
                 scene.remove(captured.mesh);
-                spawnStoneShatter(shatterOrigin, captured.color);
+                spawnStoneShatter(shatterOrigin, captured.color, captured.type === 'king' || isEpicFinisher);
+                soundService.playCapture();
+                if (isEpicFinisher) {
+                  const themeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+                  const fxSparkHex = CAPTURE_FX_SPARKS[activeCaptureFx] ?? themeCfg.sparkColor;
+                  const primaryFxHex = fxSparkHex || themeCfg.flashColor || 0xf5d76e;
+                  epicFinisherState.active = true;
+                  epicFinisherState.phase = 'finisher';
+                  epicFinisherState.defeatedColor = captured.color;
+                  spawnEpicFinisherVfx(shatterOrigin, captured.color, primaryFxHex);
+                  soundService.playEpicFinisher();
+                }
               }
             }
 
-            // Immediately after shattering defender, attacker smoothly begins advancing toward endPos (no post-impact freeze!)
+            // Immediately after shattering defender (or bouncing off shield), attacker glides smoothly
             if (shatterTriggered) {
               const postStrikeSpan = Math.max(0.08, tStrikeDone - impactActualTime);
               const uFollow = Math.min(1, Math.max(0, (elapsed - impactActualTime) / postStrikeSpan));
-              piece.mesh.position.lerpVectors(postShatterPiecePos, endPos, uFollow * 0.38);
+              if (guardianShieldDeflected) {
+                piece.mesh.position.lerpVectors(postShatterPiecePos, startPos, uFollow * 0.42);
+              } else {
+                piece.mesh.position.lerpVectors(postShatterPiecePos, endPos, uFollow * 0.38);
+              }
               postStrikePiecePos.copy(piece.mesh.position);
+              if (isEpicFinisher && !guardianShieldDeflected) {
+                updateEpicBoardFinisher(uFollow, endPos);
+              }
             }
 
             // Subtle damped perpendicular impact vibration right when the blow shatters the defender
-            if (shatterTriggered && elapsed >= impactActualTime && elapsed <= impactActualTime + 0.26) {
-              const shakeProgress = (elapsed - impactActualTime) / 0.26;
+            if (shatterTriggered && elapsed >= impactActualTime && elapsed <= impactActualTime + (isEpicFinisher ? 0.38 : 0.26)) {
+              const shakeSpan = isEpicFinisher ? 0.38 : 0.26;
+              const shakeProgress = (elapsed - impactActualTime) / shakeSpan;
               const decay = (1 - shakeProgress) * (1 - shakeProgress);
-              const amp = 0.024 * decay;
-              camera.position.y += Math.sin(shakeProgress * Math.PI * 8) * amp;
+              const amp = (isEpicFinisher ? 0.032 : 0.024) * decay;
+              camera.position.y += Math.sin(shakeProgress * Math.PI * 9) * amp;
             }
           }
         } else {
-          // Phase 3: Complete Advance onto Captured Square & Smooth Unhurried Camera Ease-Back
+          // Phase 3: Complete Advance onto Captured Square (or Bounce Back) & Smooth Unhurried Camera Ease-Back
           phaseName = 'return';
+          if (epicFinisherState.active) {
+            resetBoardDeformation();
+          }
           const uReturn = Math.min(1, (elapsed - tStrikeDone) / Math.max(0.1, totalDuration - tStrikeDone));
           const easeRet = easeInOutCubic(uReturn);
           const pieceAdvanceBlend = 0.35 * uReturn + 0.65 * easeRet;
 
-          piece.mesh.position.lerpVectors(postStrikePiecePos, endPos, pieceAdvanceBlend);
+          piece.mesh.position.lerpVectors(
+            postStrikePiecePos,
+            guardianShieldDeflected ? startPos : endPos,
+            pieceAdvanceBlend
+          );
           camera.position.lerpVectors(duelCamClose, savedCamPos, easeRet);
           orbitControls.target.lerpVectors(duelTargetEnd, savedTarget, easeRet);
         }
@@ -2744,67 +4470,7 @@ export function initWizardChess() {
     // Single-Player Tactical AI (Auto-Plays Opponent Turn + Manual AI Button)
     // =========================================================================
     function chooseSmartAIMove(color) {
-      const legalMoves = getAllLegalMoves(color);
-      if (legalMoves.length === 0) return null;
-
-      let bestScore = -Infinity;
-      let bestCandidates = [];
-
-      for (const m of legalMoves) {
-        const piece = boardState[m.fromR][m.fromC];
-        const target = boardState[m.toR][m.toC];
-        let score = 0;
-
-        // Material gain on capture
-        if (target) {
-          score += PIECE_VALUES[target.type] * 1.15 - PIECE_VALUES[piece.type] * 0.08;
-        }
-
-        // Center control bonus
-        const centerDist = Math.abs(3.5 - m.toR) + Math.abs(3.5 - m.toC);
-        score += (7 - centerDist) * 8;
-
-        // Pawn advancement bonus
-        if (piece.type === 'pawn') {
-          const advance = color === 'w' ? (6 - m.toR) : (m.toR - 1);
-          score += advance * 12;
-        }
-
-        // Simulate move to check if destination is hanging or gives check
-        boardState[m.toR][m.toC] = piece;
-        boardState[m.fromR][m.fromC] = null;
-        const oppColor = color === 'w' ? 'b' : 'w';
-        if (isKingInCheck(oppColor, boardState)) {
-          score += 45;
-        }
-        // Check if opponent can recapture on destination square
-        for (let rr = 0; rr < 8; rr++) {
-          for (let cc = 0; cc < 8; cc++) {
-            const opp = boardState[rr][cc];
-            if (opp && opp.color === oppColor) {
-              const oppMoves = getPseudoMovesForPiece(rr, cc, boardState);
-              if (oppMoves.some((om) => om.r === m.toR && om.c === m.toC)) {
-                score -= PIECE_VALUES[piece.type] * 0.75;
-                break;
-              }
-            }
-          }
-        }
-        boardState[m.fromR][m.fromC] = piece;
-        boardState[m.toR][m.toC] = target;
-
-        // Small jitter so AI varies openings
-        score += (Math.random() - 0.5) * 14;
-
-        if (score > bestScore + 1) {
-          bestScore = score;
-          bestCandidates = [m];
-        } else if (Math.abs(score - bestScore) <= 1) {
-          bestCandidates.push(m);
-        }
-      }
-
-      return bestCandidates[Math.floor(Math.random() * bestCandidates.length)] || legalMoves[0];
+      return chooseTacticalAIMove(color, boardState);
     }
 
     function triggerAIMoveNow() {
@@ -3339,6 +5005,9 @@ export function initWizardChess() {
         return;
       }
 
+      if (e.code === 'Escape') {
+        cancelAbilityTargeting();
+      }
       if (e.code === 'KeyH' || e.code === 'KeyU') {
         e.preventDefault();
         toggleUI();
@@ -3390,28 +5059,231 @@ export function initWizardChess() {
       impactFlashLight.intensity = 6.2;
     }
 
+    function triggerKingCapturedEnd(winnerColor, defeatedColor) {
+      gameOver = true;
+      isAnimatingMove = false;
+      soloKingState.active = false;
+      soloKingState.color = null;
+      evaluateKingClashState(false);
+
+      checkmateState.active = true;
+      checkmateState.defeatedColor = defeatedColor;
+      checkmateState.winnerColor = winnerColor;
+      checkmateState.kingFallAngleDeg = 90;
+      checkmateState.phase = 'fallen';
+
+      const winnerName = winnerColor === 'w' ? 'White' : 'Black';
+      const defeatedName = defeatedColor === 'w' ? 'White' : 'Black';
+
+      const turnText = document.getElementById('turn-text');
+      if (turnText) turnText.textContent = `King Captured — ${winnerName} Wins`;
+
+      const soloKingPill = document.getElementById('solo-king-pill');
+      if (soloKingPill) {
+        soloKingPill.style.display = 'none';
+        soloKingPill.classList.remove('urgent');
+      }
+
+      const overlay = document.getElementById('checkmate-overlay');
+      const crownEl = document.getElementById('checkmate-crown');
+      const titleEl = document.getElementById('checkmate-title');
+      const subEl = document.getElementById('checkmate-subtitle');
+      const ornamentEl = document.querySelector('.checkmate-ornament');
+
+      if (ornamentEl) ornamentEl.textContent = '✦   KING CAPTURED   ✦';
+      if (crownEl) crownEl.textContent = winnerColor === 'w' ? '♔' : '♚';
+      if (titleEl) titleEl.textContent = `${winnerName} Wins!`;
+      if (subEl) {
+        subEl.textContent = `${winnerName} Triumphs • The ${defeatedName} King Was Captured`;
+      }
+
+      if (isReplayingMistake) {
+        checkmateState.bannerVisible = false;
+        soundService.playCheckmate(gameMode === 'pass_play' || winnerColor === playerColor);
+        let finishWait = 0;
+        activeMoveTweens.push((dt) => {
+          finishWait += dt;
+          if (finishWait < 0.72) return false;
+          isReplayingMistake = false;
+          clearTransientBattleFx();
+          if (overlay) overlay.classList.add('visible');
+          checkmateState.bannerVisible = true;
+          window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: false } }));
+          window.dispatchEvent(new CustomEvent('wizardchess:replaystate', { detail: { active: false } }));
+          return true;
+        });
+        return;
+      }
+
+      checkmateState.bannerVisible = true;
+      if (overlay) {
+        overlay.classList.add('visible');
+      }
+      window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: false } }));
+
+      soundService.playCheckmate(gameMode === 'pass_play' || winnerColor === playerColor);
+      syncMultiplayerGameOver(winnerColor, defeatedColor, 'king_captured');
+      dispatchGameOverEvent({
+        winner: winnerColor,
+        defeated: defeatedColor,
+        reason: 'king_captured'
+      });
+    }
+
+    function triggerStalemateDrawEnd() {
+      gameOver = true;
+      isAnimatingMove = false;
+      evaluateKingClashState(false);
+      checkmateState.active = true;
+      checkmateState.defeatedColor = 'both';
+      checkmateState.winnerColor = 'draw';
+      checkmateState.bannerVisible = true;
+
+      const turnText = document.getElementById('turn-text');
+      if (turnText) turnText.textContent = 'Stalemate — Draw';
+
+      const overlay = document.getElementById('checkmate-overlay');
+      const crownEl = document.getElementById('checkmate-crown');
+      const titleEl = document.getElementById('checkmate-title');
+      const subEl = document.getElementById('checkmate-subtitle');
+      const ornamentEl = document.querySelector('.checkmate-ornament');
+
+      if (ornamentEl) ornamentEl.textContent = '✦   SANCTUM DRAW   ✦';
+      if (crownEl) crownEl.textContent = '♔ ♚';
+      if (titleEl) titleEl.textContent = 'Stalemate • Draw';
+      if (subEl) subEl.textContent = 'No Safe Legal Moves Remain • Match Drawn';
+      if (overlay) {
+        overlay.classList.add('visible');
+      }
+
+      soundService.playCheckmate(false);
+      syncMultiplayerGameOver('draw', 'both', 'stalemate');
+      dispatchGameOverEvent({
+        winner: 'draw',
+        defeated: 'both',
+        reason: 'stalemate'
+      });
+    }
+
+    function triggerSoloKingEnd(color) {
+      gameOver = true;
+      isAnimatingMove = false;
+      const overlay = document.getElementById('checkmate-overlay');
+      const crownEl = document.getElementById('checkmate-crown');
+      const titleEl = document.getElementById('checkmate-title');
+      const subEl = document.getElementById('checkmate-subtitle');
+      const ornamentEl = document.querySelector('.checkmate-ornament');
+
+      if (color === 'both') {
+        if (ornamentEl) ornamentEl.textContent = '✦   SANCTUM DRAW   ✦';
+        if (crownEl) crownEl.textContent = '♔ ♚';
+        if (titleEl) titleEl.textContent = 'Bare Kings • Draw';
+        if (subEl) subEl.textContent = 'Both Kings are bare • Insufficient material for checkmate';
+      } else {
+        const soloName = color === 'w' ? 'White' : 'Black';
+        if (ornamentEl) ornamentEl.textContent = '✦   SOLO KING RULE   ✦';
+        if (crownEl) crownEl.textContent = '👑';
+        if (titleEl) titleEl.textContent = '10 Moves Expired';
+        if (subEl) {
+          subEl.textContent = `The ${soloName} King used all 10 moves • Game Over`;
+        }
+      }
+
+      const winnerCol = color === 'both' ? 'draw' : (color === 'w' ? 'b' : 'w');
+      syncMultiplayerGameOver(winnerCol, color, 'soloking');
+      dispatchGameOverEvent({
+        winner: winnerCol,
+        defeated: color,
+        reason: 'soloking'
+      });
+      updateTurnUI();
+
+      // Shatter the defeated Solo King & unleash the Half-Board Destruction Finisher before revealing the banner
+      let defeatedKing = null;
+      let kingWorld = null;
+      if (color === 'w' || color === 'b') {
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const p = boardState[r][c];
+            if (p && p.type === 'king' && p.color === color) {
+              defeatedKing = p;
+              kingWorld = boardToWorld(r, c);
+              boardState[r][c] = null;
+              break;
+            }
+          }
+          if (defeatedKing) break;
+        }
+      }
+
+      if (defeatedKing && defeatedKing.mesh && kingWorld && !isReplayingMistake) {
+        const themeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+        const fxSparkHex = CAPTURE_FX_SPARKS[activeCaptureFx] ?? themeCfg.sparkColor;
+        const primaryFxHex = fxSparkHex || themeCfg.flashColor || 0xf5d76e;
+        scene.remove(defeatedKing.mesh);
+        epicFinisherState.active = true;
+        epicFinisherState.phase = 'finisher';
+        epicFinisherState.defeatedColor = color;
+        spawnStoneShatter(kingWorld, color, true);
+        spawnEpicFinisherVfx(kingWorld, color, primaryFxHex);
+        soundService.playEpicFinisher();
+
+        let waitElapsed = 0;
+        const waitOrigin = kingWorld.clone();
+        activeMoveTweens.push((dt) => {
+          waitElapsed += dt;
+          const u = Math.min(1, waitElapsed / 1.25);
+          updateEpicBoardFinisher(u, waitOrigin);
+          if (waitElapsed < 1.25) return false;
+          resetBoardDeformation();
+          if (overlay) overlay.classList.add('visible');
+          checkmateState.bannerVisible = true;
+          soundService.playCheckmate(gameMode === 'pass_play' || winnerCol === playerColor);
+          return true;
+        });
+      } else {
+        if (overlay) {
+          overlay.classList.add('visible');
+        }
+        checkmateState.bannerVisible = true;
+      }
+    }
+
     function showCheckmateBanner(winnerColor, defeatedColor) {
       const overlay = document.getElementById('checkmate-overlay');
       const crownEl = document.getElementById('checkmate-crown');
       const titleEl = document.getElementById('checkmate-title');
       const subEl = document.getElementById('checkmate-subtitle');
+      const ornamentEl = document.querySelector('.checkmate-ornament');
 
       const winnerName = winnerColor === 'w' ? 'White' : 'Black';
       const defeatedName = defeatedColor === 'w' ? 'White' : 'Black';
 
+      if (ornamentEl) ornamentEl.textContent = '✦   Sanctum Judgment   ✦';
       if (crownEl) crownEl.textContent = winnerColor === 'w' ? '♔' : '♚';
       if (titleEl) titleEl.textContent = 'Checkmate';
       if (subEl) {
-        subEl.textContent = `${winnerName} Triumphs • The ${defeatedName} King Has Fallen`;
+        subEl.textContent = `${winnerName} Triumphs • The ${defeatedName} King Is Trapped`;
       }
       if (overlay) {
         overlay.classList.add('visible');
       }
       checkmateState.bannerVisible = true;
+      window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: false } }));
+      soundService.playCheckmate(gameMode === 'pass_play' || winnerColor === playerColor);
+      if (!isReplayingMistake) {
+        syncMultiplayerGameOver(winnerColor, defeatedColor, 'checkmate');
+        dispatchGameOverEvent({
+          winner: winnerColor,
+          defeated: defeatedColor,
+          reason: 'checkmate'
+        });
+      }
     }
 
     function triggerCheckmateSequence(defeatedColor = currentTurn, winnerColor = null) {
       const actualWinner = winnerColor || (defeatedColor === 'w' ? 'b' : 'w');
+      evaluateKingClashState(false);
 
       // Find the defeated King on the board
       let kingPiece = null;
@@ -3564,7 +5436,7 @@ export function initWizardChess() {
       const MAX_FALL_RAD = 1.50;   // 86 degrees: King lies fallen on its side across the board tiles
       const tStagger = 0.36;
       const tImpact = 1.12;
-      const tTotal = 1.82;
+      const tTotal = 2.15;
 
       let elapsed = 0;
       let impactTriggered = false;
@@ -3594,7 +5466,7 @@ export function initWizardChess() {
         if (!checkmateState.active || !kingPiece.mesh) return true;
         elapsed += dt;
 
-        if (!bannerShown && elapsed >= 0.48) {
+        if (!bannerShown && !isReplayingMistake && elapsed >= 1.65) {
           bannerShown = true;
           showCheckmateBanner(actualWinner, defeatedColor);
         }
@@ -3614,36 +5486,56 @@ export function initWizardChess() {
           const theta = 0.12 + (MAX_FALL_RAD - 0.12) * gravCurve;
           applyKingTopplePose(theta, 0);
         } else {
-          // Phase 3: Heavy Stone Impact, Crown Shard Burst & Damped Restitution Bounce
+          // Phase 3: Heavy Stone Impact, Half-Board Destruction Finisher & Damped Restitution Bounce
           checkmateState.phase = 'impact';
+          const crownImpactPos = new THREE.Vector3(
+            homePos.x + fallDirX * 0.45,
+            BOARD_SURFACE_Y,
+            homePos.z + fallDirZ * 0.45
+          );
           if (!impactTriggered) {
             impactTriggered = true;
-            const crownImpactPos = new THREE.Vector3(
-              homePos.x + fallDirX * 0.45,
-              BOARD_SURFACE_Y,
-              homePos.z + fallDirZ * 0.45
-            );
             spawnKingFallImpact(crownImpactPos, defeatedColor);
+            if (!isReplayingMistake) {
+              const themeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId] || BOARD_THEME_CONFIGS.obsidian;
+              const fxSparkHex = CAPTURE_FX_SPARKS[activeCaptureFx] ?? themeCfg.sparkColor;
+              const primaryFxHex = fxSparkHex || themeCfg.flashColor || 0xf5d76e;
+              epicFinisherState.active = true;
+              epicFinisherState.phase = 'finisher';
+              epicFinisherState.defeatedColor = defeatedColor;
+              spawnEpicFinisherVfx(crownImpactPos, defeatedColor, primaryFxHex);
+              soundService.playEpicFinisher();
+            }
           }
 
           const uBounce = Math.min(1, (elapsed - tImpact) / (tTotal - tImpact));
+          if (!isReplayingMistake) {
+            updateEpicBoardFinisher(uBounce, crownImpactPos);
+          }
           const bounceAmp = 0.13 * Math.pow(1 - uBounce, 1.85);
           const theta = MAX_FALL_RAD - Math.abs(Math.sin(uBounce * Math.PI * 2.0)) * bounceAmp;
           applyKingTopplePose(theta, 0);
 
           // Subtle damped camera tremor when the heavy stone King crashes onto the altar board
-          if (elapsed <= tImpact + 0.28) {
-            const sProg = (elapsed - tImpact) / 0.28;
+          if (elapsed <= tImpact + 0.34) {
+            const sProg = (elapsed - tImpact) / 0.34;
             const decay = (1 - sProg) * (1 - sProg);
-            camera.position.y += Math.cos(sProg * Math.PI * 8) * 0.022 * decay;
+            camera.position.y += Math.cos(sProg * Math.PI * 8) * 0.024 * decay;
           }
         }
 
         if (elapsed >= tTotal) {
+          resetBoardDeformation();
           applyKingTopplePose(MAX_FALL_RAD, 0);
           checkmateState.phase = 'fallen';
           if (!bannerShown) {
+            bannerShown = true;
             showCheckmateBanner(actualWinner, defeatedColor);
+          }
+          if (isReplayingMistake) {
+            isReplayingMistake = false;
+            clearTransientBattleFx();
+            window.dispatchEvent(new CustomEvent('wizardchess:replaystate', { detail: { active: false } }));
           }
           return true;
         }
@@ -3652,6 +5544,165 @@ export function initWizardChess() {
 
       activeMoveTweens.push(stepKingFall);
       return true;
+    }
+
+    function showMistakeThreatVisuals(kingSquare, attackerSquare, blunderSquare = null) {
+      clearSquareHighlights();
+      const kPos = boardToWorld(kingSquare.r, kingSquare.c);
+      const errRingGeo = new THREE.RingGeometry(0.135, 0.185, 32);
+      errRingGeo.rotateX(-Math.PI / 2);
+      const errRingMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide });
+      const errRing = new THREE.Mesh(errRingGeo, errRingMat);
+      errRing.position.set(kPos.x, BOARD_SURFACE_Y + 0.015, kPos.z);
+      squareHighlightsGroup.add(errRing);
+
+      if (blunderSquare && (blunderSquare.r !== kingSquare.r || blunderSquare.c !== kingSquare.c)) {
+        const bPos = boardToWorld(blunderSquare.r, blunderSquare.c);
+        const origGeo = new THREE.RingGeometry(0.09, 0.125, 24);
+        origGeo.rotateX(-Math.PI / 2);
+        const origMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide });
+        const origRing = new THREE.Mesh(origGeo, origMat);
+        origRing.position.set(bPos.x, BOARD_SURFACE_Y + 0.013, bPos.z);
+        squareHighlightsGroup.add(origRing);
+      }
+
+      if (attackerSquare) {
+        const aPos = boardToWorld(attackerSquare.r, attackerSquare.c);
+        const atkRingGeo = new THREE.RingGeometry(0.115, 0.155, 32);
+        atkRingGeo.rotateX(-Math.PI / 2);
+        const atkRingMat = new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide });
+        const atkRing = new THREE.Mesh(atkRingGeo, atkRingMat);
+        atkRing.position.set(aPos.x, BOARD_SURFACE_Y + 0.014, aPos.z);
+        squareHighlightsGroup.add(atkRing);
+
+        const arcPts = [];
+        for (let i = 0; i <= 18; i++) {
+          const u = i / 18;
+          arcPts.push(
+            new THREE.Vector3(
+              aPos.x + (kPos.x - aPos.x) * u,
+              BOARD_SURFACE_Y + 0.18 + Math.sin(u * Math.PI) * 0.28,
+              aPos.z + (kPos.z - aPos.z) * u
+            )
+          );
+        }
+        const arcGeo = new THREE.BufferGeometry().setFromPoints(arcPts);
+        const arcMat = new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.96 });
+        const arcLine = new THREE.Line(arcGeo, arcMat);
+        scene.add(arcLine);
+        replayThreatLines.push(arcLine);
+      }
+    }
+
+    function replayKingFallSequence() {
+      const overlay = document.getElementById('checkmate-overlay');
+      if (overlay) overlay.classList.remove('visible');
+      checkmateState.bannerVisible = false;
+      window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: false } }));
+
+      const ctx = lastFatalMistakeContext;
+      if (ctx && ctx.preFatalSnapshot && ctx.fatalMove) {
+        const savedCtx = ctx;
+        restoreBoardSnapshot(savedCtx.preFatalSnapshot);
+        lastFatalMistakeContext = savedCtx;
+        isReplayingMistake = true;
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:replaystate', {
+            detail: { active: true, reason: savedCtx.reason }
+          })
+        );
+
+        const blunderOrigin = savedCtx.blunderMove
+          ? { r: savedCtx.blunderMove.fromR, c: savedCtx.blunderMove.fromC }
+          : null;
+        showMistakeThreatVisuals(
+          savedCtx.kingSquare,
+          { r: savedCtx.fatalMove.fromR, c: savedCtx.fatalMove.fromC },
+          blunderOrigin
+        );
+        soundService.playCheck();
+
+        if (heldCameraKeys.size === 0) {
+          const kPos = boardToWorld(savedCtx.kingSquare.r, savedCtx.kingSquare.c);
+          const forwardZ = savedCtx.defeatedColor === 'b' ? 1 : -1;
+          smoothCameraTo(
+            new THREE.Vector3(kPos.x + (kPos.x >= 0 ? -1.45 : 1.45), BOARD_SURFACE_Y + 1.35, kPos.z + forwardZ * 1.65),
+            new THREE.Vector3(kPos.x, BOARD_SURFACE_Y + 0.18, kPos.z),
+            0.55
+          );
+        }
+
+        let delayElapsed = 0;
+        activeMoveTweens.push((dt) => {
+          delayElapsed += dt;
+          if (delayElapsed < 0.75) return false;
+          for (let i = replayThreatLines.length - 1; i >= 0; i--) {
+            const tl = replayThreatLines[i];
+            scene.remove(tl);
+            tl.geometry?.dispose?.();
+            tl.material?.dispose?.();
+          }
+          replayThreatLines.length = 0;
+          const ok = executeChessMove(
+            savedCtx.fatalMove.fromR,
+            savedCtx.fatalMove.fromC,
+            savedCtx.fatalMove.toR,
+            savedCtx.fatalMove.toC,
+            { fromRemote: true, isReplay: true }
+          );
+          if (!ok) {
+            isReplayingMistake = false;
+            window.dispatchEvent(new CustomEvent('wizardchess:replaystate', { detail: { active: false } }));
+            if (overlay) overlay.classList.add('visible');
+            checkmateState.bannerVisible = true;
+          }
+          return true;
+        });
+        return true;
+      }
+
+      // Fallback when checkmate occurred without prior move history (e.g., scripted/custom board)
+      const defCol = checkmateState.defeatedColor || currentTurn;
+      const winCol = checkmateState.winnerColor || (defCol === 'w' ? 'b' : 'w');
+      let kingPiece = null;
+      let kingR = -1;
+      let kingC = -1;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (p && p.type === 'king' && p.color === defCol) {
+            kingPiece = p;
+            kingR = r;
+            kingC = c;
+            break;
+          }
+        }
+      }
+      if (kingPiece && kingPiece.mesh) {
+        const homePos = boardToWorld(kingR, kingC);
+        kingPiece.mesh.position.copy(homePos);
+        kingPiece.mesh.rotation.set(0, defCol === 'w' ? Math.PI : 0, 0);
+        if (kingPiece.currentAction) kingPiece.currentAction.paused = false;
+        isReplayingMistake = true;
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:replaystate', {
+            detail: { active: true, reason: 'checkmate' }
+          })
+        );
+        return triggerCheckmateSequence(defCol, winCol);
+      }
+
+      // Re-open banner cleanly if King was missing and no snapshot exists
+      if (overlay) overlay.classList.add('visible');
+      checkmateState.bannerVisible = true;
+      return false;
+    }
+
+    function reopenEndOverlay() {
+      const overlay = document.getElementById('checkmate-overlay');
+      if (overlay) overlay.classList.add('visible');
+      checkmateState.bannerVisible = true;
+      window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: false } }));
     }
 
     // =========================================================================
@@ -3665,48 +5716,127 @@ export function initWizardChess() {
       const btnSideToggle = document.getElementById('btn-side-toggle');
       const roomPill = document.getElementById('room-pill');
       const capturedTray = document.getElementById('captured-tray');
+      const soloKingPill = document.getElementById('solo-king-pill');
+      const soloKingText = document.getElementById('solo-king-text');
 
       turnDot.className = 'turn-dot' + (currentTurn === 'b' ? ' black' : '');
 
-      const legalMoves = getAllLegalMoves(currentTurn);
-      const inCheck = isKingInCheck(currentTurn, boardState);
-
-      if (legalMoves.length === 0) {
-        gameOver = true;
-        if (inCheck) {
-          const winner = currentTurn === 'w' ? 'Black' : 'White';
-          turnText.textContent = `Checkmate — ${winner} Wins`;
-          if (!checkmateState.active) {
-            triggerCheckmateSequence(currentTurn, currentTurn === 'w' ? 'b' : 'w');
+      // Solo King HUD Pill Updates
+      if (soloKingPill && soloKingText) {
+        if (soloKingState.active && !gameOver) {
+          soloKingPill.style.display = 'inline-flex';
+          const sCol = soloKingState.color === 'w' ? 'White' : 'Black';
+          soloKingText.textContent = `👑 Solo King (${sCol}): ${soloKingState.movesRemaining} / 10 moves left`;
+          if (soloKingState.movesRemaining <= 3) {
+            soloKingPill.classList.add('urgent');
+          } else {
+            soloKingPill.classList.remove('urgent');
           }
         } else {
-          turnText.textContent = 'Stalemate — Draw';
+          soloKingPill.style.display = 'none';
+          soloKingPill.classList.remove('urgent');
         }
-      } else {
-        const turnLabel = currentTurn === 'w' ? 'White to Move' : 'Black to Move';
-        const aiColor = playerColor === 'w' ? 'b' : 'w';
-        const isAiTurn = !scriptedGameActive && gameMode === 'single' && currentTurn === aiColor;
-        if (inCheck) {
-          turnText.textContent = `${turnLabel} (Check!)`;
-        } else if (isAiTurn) {
-          turnText.textContent = `${turnLabel} (AI)...`;
+      }
+
+      if (!gameOver) {
+        const outcome = verifyBoardOutcome(currentTurn, boardState);
+        if (outcome.status === 'king_captured') {
+          triggerKingCapturedEnd(outcome.winner, outcome.defeated);
+        } else if (outcome.status === 'checkmate') {
+          gameOver = true;
+          const winner = outcome.winner === 'w' ? 'White' : 'Black';
+          turnText.textContent = `Checkmate — ${winner} Wins`;
+          if (!isReplayingMistake && moveHistory.length > 0) {
+            const lastEntry = moveHistory[moveHistory.length - 1];
+            const prevEntry = moveHistory.length >= 2 ? moveHistory[moveHistory.length - 2] : null;
+            let kR = -1;
+            let kC = -1;
+            for (let rr = 0; rr < 8; rr++) {
+              for (let cc = 0; cc < 8; cc++) {
+                const kp = boardState[rr][cc];
+                if (kp && kp.type === 'king' && kp.color === outcome.defeated) {
+                  kR = rr;
+                  kC = cc;
+                  break;
+                }
+              }
+            }
+            if (kR >= 0 && lastEntry?.move && lastEntry?.snapshot) {
+              lastFatalMistakeContext = {
+                reason: 'checkmate',
+                winnerColor: outcome.winner,
+                defeatedColor: outcome.defeated,
+                preFatalSnapshot: lastEntry.snapshot,
+                fatalMove: { ...lastEntry.move },
+                kingSquare: { r: kR, c: kC },
+                blunderMove:
+                  prevEntry?.move && prevEntry.move.color === outcome.defeated
+                    ? { ...prevEntry.move }
+                    : null
+              };
+            }
+          }
+          if (!isReplayingMistake) {
+            syncMultiplayerGameOver(outcome.winner, outcome.defeated, 'checkmate');
+          }
+          if (!checkmateState.active) {
+            triggerCheckmateSequence(outcome.defeated, outcome.winner);
+          }
+        } else if (outcome.status === 'stalemate') {
+          triggerStalemateDrawEnd();
         } else {
-          turnText.textContent = turnLabel;
+          const inCheck = outcome.status === 'check';
+          if (inCheck) {
+            soundService.playCheck();
+          }
+          if (gameMode === 'pass_play') {
+            const pName = currentTurn === 'w' ? 'White to Move (Player 1)' : 'Black to Move (Player 2)';
+            turnText.textContent = inCheck ? `${pName} (Check!)` : pName;
+          } else {
+            const turnLabel = currentTurn === 'w' ? 'White to Move' : 'Black to Move';
+            const aiColor = playerColor === 'w' ? 'b' : 'w';
+            const isAiTurn = !scriptedGameActive && gameMode === 'single' && currentTurn === aiColor;
+            if (inCheck) {
+              turnText.textContent = `${turnLabel} (Check!)`;
+            } else if (isAiTurn) {
+              turnText.textContent = `${turnLabel} (AI)...`;
+            } else {
+              turnText.textContent = turnLabel;
+            }
+          }
         }
       }
 
       if (modeBadge) {
-        modeBadge.textContent = `Playing as ${playerColor === 'w' ? 'White' : 'Black'}`;
+        if (gameMode === 'pass_play') {
+          modeBadge.textContent = 'Pass & Play (2 Players)';
+        } else if (gameMode === 'multi') {
+          modeBadge.textContent = `Online 1v1 (${playerColor === 'w' ? 'White' : 'Black'})`;
+        } else {
+          modeBadge.textContent = `Playing as ${playerColor === 'w' ? 'White' : 'Black'}`;
+        }
       }
       if (btnAiMove) {
-        btnAiMove.style.display = 'inline-flex';
+        btnAiMove.style.display = (gameMode === 'pass_play' || gameMode === 'multi') ? 'none' : 'inline-flex';
       }
       if (btnSideToggle) {
-        btnSideToggle.style.display = 'inline-flex';
-        btnSideToggle.textContent = playerColor === 'w' ? 'Play as Black' : 'Play as White';
+        btnSideToggle.style.display = gameMode === 'multi' ? 'none' : 'inline-flex';
+        if (gameMode === 'pass_play') {
+          btnSideToggle.textContent = 'Flip View ↺';
+          btnSideToggle.title = 'Flip Camera View (White / Black side)';
+        } else {
+          btnSideToggle.textContent = playerColor === 'w' ? 'Play as Black' : 'Play as White';
+          btnSideToggle.title = 'Switch between Playing as White and Playing as Black';
+        }
       }
       if (roomPill) {
         roomPill.style.display = 'none';
+      }
+
+      const btnUndo = document.getElementById('btn-undo');
+      if (btnUndo) {
+        btnUndo.style.display = gameMode === 'pass_play' ? 'inline-flex' : 'none';
+        btnUndo.disabled = isAnimatingMove || gameOver || moveHistory.length === 0;
       }
 
       if (capturedByWhite > 0 || capturedByBlack > 0) {
@@ -3714,32 +5844,62 @@ export function initWizardChess() {
       } else {
         capturedTray.textContent = '';
       }
+      updateKingAuraMeshes();
+      evaluateKingClashState(!gameOver && isKingInCheck(currentTurn, boardState));
       if (typeof updateScriptBarUI === 'function') updateScriptBarUI();
     }
 
     // =========================================================================
-    // Raycasting & Board Interaction
+    // Raycasting & Board Interaction (Optimized for Mobile Touch & Desktop Click)
     // =========================================================================
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownPos = { x: 0, y: 0 };
+    let pointerDownTime = 0;
+    const activePointers = new Set();
+    let multiTouchGestureActive = false;
 
     renderer.domElement.addEventListener('pointerdown', (e) => {
+      activePointers.add(e.pointerId);
+      if (activePointers.size > 1 || e.isPrimary === false) {
+        multiTouchGestureActive = true;
+        return;
+      }
+      multiTouchGestureActive = false;
       pointerDownPos = { x: e.clientX, y: e.clientY };
+      pointerDownTime = performance.now();
+    });
+
+    renderer.domElement.addEventListener('pointercancel', (e) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size === 0) multiTouchGestureActive = false;
     });
 
     renderer.domElement.addEventListener('pointerup', (e) => {
-      const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (moveDist > 6) return;
+      activePointers.delete(e.pointerId);
+      if (multiTouchGestureActive || e.isPrimary === false) {
+        if (activePointers.size === 0) multiTouchGestureActive = false;
+        return;
+      }
+      const isTouch = e.pointerType === 'touch';
+      const targetClientX = (typeof e.clientX === 'number' && e.clientX > 0) ? e.clientX : pointerDownPos.x;
+      const targetClientY = (typeof e.clientY === 'number' && e.clientY > 0) ? e.clientY : pointerDownPos.y;
+      const moveDist = Math.hypot(targetClientX - pointerDownPos.x, targetClientY - pointerDownPos.y);
+      const elapsed = performance.now() - pointerDownTime;
+
+      // On mobile touchscreens, finger pad contact shifting is ~12-20px; desktop is ~8px
+      const maxAllowedDist = isTouch ? 22 : 8;
+      if (moveDist > maxAllowedDist || elapsed > 850) return;
       if (isAnimatingMove || gameOver) return;
+      if (!isGameStarted) return;
 
       // Enforce turn ownership in Multiplayer, and in Single Player only block while AI auto-move timer is actively pending
       if (gameMode === 'multi' && currentTurn !== playerColor) return;
       if (!scriptedGameActive && gameMode === 'single' && currentTurn !== playerColor && aiTimer !== null) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      pointer.x = ((targetClientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((targetClientY - rect.top) / rect.height) * 2 + 1;
 
       raycaster.setFromCamera(pointer, camera);
 
@@ -3754,6 +5914,10 @@ export function initWizardChess() {
 
       const hits = raycaster.intersectObjects([...pieceMeshes, ...boardSquareMeshes], true);
       if (hits.length === 0) {
+        if (pendingAbilityTarget) {
+          cancelAbilityTargeting();
+          return;
+        }
         if (preMoveHighlightTask) preMoveHighlightTask = null;
         clearSquareHighlights();
         selectedSquare = null;
@@ -3780,6 +5944,11 @@ export function initWizardChess() {
 
       if (clickedR === -1) return;
 
+      if (pendingAbilityTarget) {
+        completeTargetedAbilityAt(clickedR, clickedC);
+        return;
+      }
+
       // Cancel any pending scripted pre-move highlight timer when the user manually interacts with the board
       if (preMoveHighlightTask) {
         preMoveHighlightTask = null;
@@ -3802,6 +5971,7 @@ export function initWizardChess() {
         selectedSquare = { r: clickedR, c: clickedC };
         validMoves = getLegalMovesForPiece(clickedR, clickedC);
         showSquareHighlights(clickedR, clickedC, validMoves);
+        soundService.playSelect();
       } else {
         clearSquareHighlights();
         selectedSquare = null;
@@ -3863,38 +6033,75 @@ export function initWizardChess() {
       if (!playerToken) {
         playerToken = 'tok_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
         try {
-          localStorage.setItem('wizard_chess_token', playerToken);
+          sessionStorage.setItem('wizard_chess_tab_token', playerToken);
         } catch (e) {}
       }
       return playerToken;
     }
 
     async function mpApiRequest(apiPath, options = {}) {
-      const bases = isStaticHost
-        ? (CLOUD_MP_API_BASE ? [CLOUD_MP_API_BASE] : [])
-        : (CLOUD_MP_API_BASE ? ['', CLOUD_MP_API_BASE] : ['']);
-      for (const base of bases) {
-        try {
-          const res = await fetch(`${base}${apiPath}`, options);
-          if (res.ok) {
-            const ct = res.headers.get('content-type') || '';
-            if (ct.includes('application/json')) {
-              return await res.json();
-            }
+      if (isStaticHost && !CLOUD_MP_API_BASE) return null;
+      const base = CLOUD_MP_API_BASE || '';
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 7000) : null;
+      try {
+        const res = await fetch(`${base}${apiPath}`, {
+          ...options,
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        if (res.ok) {
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            return await res.json();
           }
-        } catch (e) {}
+        }
+      } catch (e) {} finally {
+        if (timer) clearTimeout(timer);
       }
       return null;
     }
 
+    function syncMultiplayerGameOver(winnerColor, defeatedColor, reason) {
+      if (gameMode !== 'multi' || !roomCode) return;
+      const stRoom = getStaticRoom(roomCode);
+      const alreadySynced =
+        stRoom &&
+        stRoom.gameOverState &&
+        stRoom.gameOverState.reason === reason &&
+        stRoom.gameOverState.winner === winnerColor;
+      if (stRoom && !alreadySynced) {
+        const expectedSeq = Array.isArray(stRoom.moves) ? stRoom.moves.length : appliedMoveSeq;
+        stRoom.status = 'finished';
+        stRoom.gameOverState = {
+          winner: winnerColor,
+          defeated: defeatedColor,
+          reason,
+          atMoveSeq: expectedSeq,
+          ts: Date.now()
+        };
+        stRoom.updatedAt = Date.now();
+        saveAndBroadcastStaticRoom(stRoom);
+      }
+      if (!alreadySynced) {
+        void mpApiRequest(`/api/rooms/${encodeURIComponent(roomCode)}/gameover`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ winner: winnerColor, defeated: defeatedColor, reason })
+        });
+      }
+    }
+
     async function sendMultiplayerMove(movePayload) {
       if (!roomCode) return;
+      const token = ensurePlayerToken();
       // 1. Update static local/BroadcastChannel room store immediately
       const stRoom = getStaticRoom(roomCode);
       if (stRoom) {
         stRoom.moves = stRoom.moves || [];
+        const seq = stRoom.moves.length + 1;
         stRoom.moves.push({
-          seq: stRoom.moves.length + 1,
+          seq,
+          senderToken: token,
           color: movePayload.color,
           from: movePayload.from,
           to: movePayload.to,
@@ -3903,6 +6110,7 @@ export function initWizardChess() {
         });
         stRoom.turn = movePayload.color === 'w' ? 'b' : 'w';
         stRoom.updatedAt = Date.now();
+        appliedMoveSeq = Math.max(appliedMoveSeq, seq);
         saveAndBroadcastStaticRoom(stRoom);
       }
       // 2. Also broadcast to cloud/local room API if reachable
@@ -3914,6 +6122,10 @@ export function initWizardChess() {
     }
 
     function stopMultiplayerSync() {
+      if (roomReconnectTimer) {
+        clearTimeout(roomReconnectTimer);
+        roomReconnectTimer = null;
+      }
       if (roomEventSource) {
         roomEventSource.close();
         roomEventSource = null;
@@ -3926,6 +6138,9 @@ export function initWizardChess() {
 
     function applyRemoteRoomState(room) {
       if (!room) return;
+      if (room.boardTheme && room.boardTheme !== activeBoardThemeId) {
+        setBoardTheme(room.boardTheme);
+      }
       const statusEl = document.getElementById('hud-room-status');
       const bothReady = room.whiteJoined && room.blackJoined;
       if (statusEl) {
@@ -3941,67 +6156,154 @@ export function initWizardChess() {
       if (room.resetCount > appliedResetCount) {
         appliedResetCount = room.resetCount;
         appliedMoveSeq = 0;
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:rematchstate', {
+            detail: { myVote: false, opponentVote: false, bothAgreed: true }
+          })
+        );
         resetChessBoard(false);
       }
+
+      if (gameMode === 'multi' && room.rematchVotes) {
+        const oppSide = playerColor === 'w' ? 'b' : 'w';
+        window.dispatchEvent(
+          new CustomEvent('wizardchess:rematchstate', {
+            detail: {
+              myVote: Boolean(room.rematchVotes[playerColor]),
+              opponentVote: Boolean(room.rematchVotes[oppSide]),
+              bothAgreed: Boolean(room.rematchVotes.w && room.rematchVotes.b)
+            }
+          })
+        );
+      }
+
+      if (gameMode === 'multi' && room.activeAbilities?.guardianShield) {
+        const gs = room.activeAbilities.guardianShield;
+        activeGuardianShields.w = gs.w ? { r: gs.w.r, c: gs.w.c } : null;
+        activeGuardianShields.b = gs.b ? { r: gs.b.r, c: gs.b.c } : null;
+        rebuildGuardianShieldMeshes();
+        dispatchEnergyUpdate();
+      }
+
+      const syncRemoteGameOverIfReady = () => {
+        if (!room.gameOverState || gameOver) return;
+        const movesCount = Array.isArray(room.moves) ? room.moves.length : 0;
+        if (appliedMoveSeq < movesCount || isAnimatingMove) return;
+
+        const go = room.gameOverState;
+        if (go.reason === 'king_captured') {
+          triggerKingCapturedEnd(go.winner, go.defeated);
+          updateTurnUI();
+        } else if (go.reason === 'checkmate') {
+          gameOver = true;
+          if (!checkmateState.active) {
+            triggerCheckmateSequence(go.defeated, go.winner);
+          }
+          updateTurnUI();
+        } else if (go.reason === 'stalemate') {
+          triggerStalemateDrawEnd();
+          updateTurnUI();
+        } else if (go.reason === 'soloking') {
+          triggerSoloKingEnd(go.defeated);
+        }
+      };
 
       if (Array.isArray(room.moves) && room.moves.length > appliedMoveSeq) {
         const tryApplyNext = () => {
           if (isAnimatingMove) {
-            setTimeout(tryApplyNext, 120);
+            setTimeout(tryApplyNext, 80);
             return;
           }
-          if (appliedMoveSeq >= room.moves.length) return;
+          if (appliedMoveSeq >= room.moves.length) {
+            syncRemoteGameOverIfReady();
+            return;
+          }
           const nextMove = room.moves[appliedMoveSeq];
-          appliedMoveSeq = nextMove.seq || (appliedMoveSeq + 1);
-          const pieceAtFrom = boardState[nextMove.from.r]?.[nextMove.from.c];
-          if (pieceAtFrom) {
-            executeChessMove(
-              nextMove.from.r,
-              nextMove.from.c,
-              nextMove.to.r,
-              nextMove.to.c,
-              { fromRemote: true }
-            );
+          appliedMoveSeq = nextMove.seq || appliedMoveSeq + 1;
+          const myToken = ensurePlayerToken();
+          if (!nextMove.senderToken || nextMove.senderToken !== myToken) {
+            const pieceAtFrom = boardState[nextMove.from.r]?.[nextMove.from.c];
+            if (pieceAtFrom && pieceAtFrom.color === currentTurn) {
+              executeChessMove(
+                nextMove.from.r,
+                nextMove.from.c,
+                nextMove.to.r,
+                nextMove.to.c,
+                { fromRemote: true }
+              );
+            }
           }
           if (appliedMoveSeq < room.moves.length) {
-            setTimeout(tryApplyNext, 250);
+            setTimeout(tryApplyNext, 140);
+          } else {
+            setTimeout(syncRemoteGameOverIfReady, 120);
           }
         };
         tryApplyNext();
+      } else {
+        syncRemoteGameOverIfReady();
       }
+    }
+
+    function connectRoomSse() {
+      if (isStaticHost || typeof EventSource === 'undefined' || gameMode !== 'multi' || !roomCode) {
+        return;
+      }
+      if (roomEventSource) {
+        roomEventSource.close();
+        roomEventSource = null;
+      }
+      try {
+        const base = CLOUD_MP_API_BASE || '';
+        const es = new EventSource(`${base}/api/events`);
+        roomEventSource = es;
+        es.addEventListener('room_updated', (ev) => {
+          try {
+            const data = JSON.parse(ev.data);
+            if (data.room && data.room.code === roomCode) {
+              saveAndBroadcastStaticRoom(data.room);
+              applyRemoteRoomState(data.room);
+            }
+          } catch (e) {}
+        });
+        es.onerror = () => {
+          if (es.readyState === EventSource.CLOSED) {
+            es.close();
+            if (roomEventSource === es) roomEventSource = null;
+            if (!roomReconnectTimer && gameMode === 'multi' && roomCode) {
+              roomReconnectTimer = setTimeout(() => {
+                roomReconnectTimer = null;
+                connectRoomSse();
+              }, 3000);
+            }
+          }
+        };
+      } catch (e) {}
     }
 
     function startMultiplayerSync(code) {
       stopMultiplayerSync();
       roomCode = code;
+      connectRoomSse();
 
-      if (!isStaticHost) {
-        try {
-          roomEventSource = new EventSource(`/api/rooms/${code}/events`);
-          roomEventSource.onmessage = (ev) => {
-            try {
-              const data = JSON.parse(ev.data);
-              if (data.room) applyRemoteRoomState(data.room);
-            } catch (e) {}
-          };
-        } catch (e) {}
-      }
-
+      let serverPollTick = 0;
       roomPollTimer = setInterval(async () => {
         if (gameMode !== 'multi' || !roomCode) return;
-        const data = await mpApiRequest(
-          `/api/rooms/${roomCode}/state?playerToken=${encodeURIComponent(playerToken)}`
-        );
-        if (data && data.ok && data.room) {
-          saveAndBroadcastStaticRoom(data.room);
-          applyRemoteRoomState(data.room);
-          return;
-        }
         const stRoom = getStaticRoom(roomCode);
         if (stRoom) {
           applyRemoteRoomState(stRoom);
         }
-      }, 1500);
+        serverPollTick += 1;
+        if (!isStaticHost && serverPollTick % 2 === 0) {
+          const data = await mpApiRequest(
+            `/api/rooms/${encodeURIComponent(roomCode)}/state?playerToken=${encodeURIComponent(playerToken || '')}`
+          );
+          if (data && data.ok && data.room) {
+            saveAndBroadcastStaticRoom(data.room);
+            applyRemoteRoomState(data.room);
+          }
+        }
+      }, 350);
     }
 
     async function createMultiplayerRoom(preferredColor) {
@@ -4238,7 +6540,27 @@ export function initWizardChess() {
       triggerAIMoveNow();
     });
 
+    function undoLastMove() {
+      if (gameMode !== 'pass_play' || isAnimatingMove || gameOver || moveHistory.length === 0) {
+        return false;
+      }
+      const lastEntry = moveHistory.pop();
+      restoreBoardSnapshot(lastEntry.snapshot);
+      soundService.playSelect();
+      return true;
+    }
+
+    document.getElementById('btn-undo')?.addEventListener('click', () => {
+      undoLastMove();
+    });
+
     document.getElementById('btn-side-toggle')?.addEventListener('click', () => {
+      if (gameMode === 'pass_play') {
+        playerCamSide = playerCamSide === 'w' ? 'b' : 'w';
+        setActiveCamButton('btn-cam-player');
+        setCameraForSide(playerCamSide, false);
+        return;
+      }
       if (gameMode !== 'single') return;
       playerColor = playerColor === 'w' ? 'b' : 'w';
       resetChessBoard(true, scriptedGameActive);
@@ -4246,16 +6568,7 @@ export function initWizardChess() {
 
     document.getElementById('btn-reset')?.addEventListener('click', async () => {
       if (gameMode === 'multi' && roomCode) {
-        const stRoom = getStaticRoom(roomCode);
-        if (stRoom) {
-          stRoom.moves = [];
-          stRoom.turn = 'w';
-          stRoom.resetCount = (stRoom.resetCount || 0) + 1;
-          stRoom.updatedAt = Date.now();
-          saveAndBroadcastStaticRoom(stRoom);
-          applyRemoteRoomState(stRoom);
-        }
-        await mpApiRequest(`/api/rooms/${roomCode}/reset`, { method: 'POST' });
+        await requestOnlineRematch();
       } else {
         resetChessBoard(true, false);
       }
@@ -4393,17 +6706,240 @@ export function initWizardChess() {
       stepScriptBackward();
     });
     document.getElementById('btn-checkmate-replay')?.addEventListener('click', () => {
-      const defCol = checkmateState.defeatedColor || currentTurn;
-      const winCol = checkmateState.winnerColor || (defCol === 'w' ? 'b' : 'w');
-      triggerCheckmateSequence(defCol, winCol);
+      replayKingFallSequence();
     });
-    document.getElementById('btn-checkmate-newgame')?.addEventListener('click', () => {
+    function openHomeScreen() {
+      pendingStartAction = null;
+      isGameStarted = false;
+      pendingAbilityTarget = null;
+      activeGuardianShields = { w: null, b: null };
+      clearAbilityVfx();
+      rebuildGuardianShieldMeshes();
+      resetBaselineLighting();
+      resetBoardDeformation();
+      clearTransientBattleFx();
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
+      try {
+        localStorage.removeItem('wizard_chess_active_online_room');
+      } catch (e) {}
+      const overlay = document.getElementById('checkmate-overlay');
+      if (overlay) overlay.classList.remove('visible');
+      checkmateState.bannerVisible = false;
+      clearSquareHighlights();
+      selectedSquare = null;
+      validMoves = [];
+      const homeOverlay = document.getElementById('home-screen-overlay');
+      if (homeOverlay) {
+        homeOverlay.classList.remove('hidden');
+        homeOverlay.classList.add('visible');
+      }
+      window.dispatchEvent(new CustomEvent('wizardchess:abilitytarget', { detail: null }));
+      dispatchEnergyUpdate();
+      window.dispatchEvent(new CustomEvent('wizardchess:openhome'));
+    }
+
+    function startGame(mode = 'pass_play', side = 'w') {
+      if (!assetsLoaded) {
+        pendingStartAction = { type: 'local', mode, side };
+      }
+      isGameStarted = true;
+      gameMode = mode;
+      if (mode === 'single') {
+        playerColor = side === 'b' ? 'b' : 'w';
+      } else {
+        playerColor = 'w';
+      }
+      const homeOverlay = document.getElementById('home-screen-overlay');
+      if (homeOverlay) {
+        homeOverlay.classList.add('hidden');
+        homeOverlay.classList.remove('visible');
+      }
+      if (assetsLoaded) {
+        resetChessBoard(true, false);
+      }
+      window.dispatchEvent(new CustomEvent('wizardchess:gamestarted', { detail: { mode, side } }));
+    }
+
+    function startOnlineMatch(code, color = 'w', isRecovery = false, overrideBoardTheme = null) {
+      if (!assetsLoaded) {
+        pendingStartAction = { type: 'online', code, color, isRecovery, overrideBoardTheme };
+        const homeOverlay = document.getElementById('home-screen-overlay');
+        if (homeOverlay) {
+          homeOverlay.classList.add('hidden');
+          homeOverlay.classList.remove('visible');
+        }
+        return;
+      }
+      stopMultiplayerSync();
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
+      if (overrideBoardTheme) {
+        setBoardTheme(overrideBoardTheme);
+      }
+      scriptedGameActive = false;
+      gameMode = 'multi';
+      playerColor = color === 'b' ? 'b' : 'w';
+      isGameStarted = true;
+      roomCode = code;
+      appliedMoveSeq = 0;
+      appliedResetCount = 0;
+
+      let stRoom = getStaticRoom(code);
+      if (!stRoom || (!isRecovery && stRoom.status === 'finished' && Date.now() - (stRoom.updatedAt || 0) > 60000)) {
+        stRoom = {
+          code,
+          status: 'playing',
+          whiteJoined: true,
+          blackJoined: true,
+          boardTheme: overrideBoardTheme || activeBoardThemeId,
+          turn: 'w',
+          moves: [],
+          gameOverState: null,
+          rematchVotes: { w: false, b: false },
+          resetCount: 0,
+          updatedAt: Date.now()
+        };
+      } else {
+        stRoom.whiteJoined = true;
+        stRoom.blackJoined = true;
+        if (overrideBoardTheme) stRoom.boardTheme = overrideBoardTheme;
+        if (!stRoom.gameOverState) stRoom.status = 'playing';
+        if (!stRoom.rematchVotes) stRoom.rematchVotes = { w: false, b: false };
+        stRoom.updatedAt = Date.now();
+      }
+      saveAndBroadcastStaticRoom(stRoom);
+      try {
+        localStorage.setItem(
+          'wizard_chess_active_online_room',
+          JSON.stringify({ code, color: playerColor, boardTheme: stRoom.boardTheme || activeBoardThemeId, ts: Date.now() })
+        );
+      } catch (e) {}
+
       resetChessBoard(true, false);
+      startMultiplayerSync(code);
+      applyRemoteRoomState(stRoom);
+
+      const homeOverlay = document.getElementById('home-screen-overlay');
+      if (homeOverlay) {
+        homeOverlay.classList.add('hidden');
+        homeOverlay.classList.remove('visible');
+      }
+      const checkmateOverlay = document.getElementById('checkmate-overlay');
+      if (checkmateOverlay) checkmateOverlay.classList.remove('visible');
+      checkmateState.bannerVisible = false;
+
+      window.dispatchEvent(
+        new CustomEvent('wizardchess:rematchstate', {
+          detail: { myVote: false, opponentVote: false, bothAgreed: false }
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('wizardchess:gamestarted', {
+          detail: { mode: 'multi', side: playerColor, roomCode: code }
+        })
+      );
+    }
+
+    function resumeOnlineMatch() {
+      try {
+        const raw = localStorage.getItem('wizard_chess_active_online_room');
+        if (!raw) return false;
+        const saved = JSON.parse(raw);
+        if (!saved || !saved.code || Date.now() - (saved.ts || 0) > 10 * 60 * 1000) {
+          localStorage.removeItem('wizard_chess_active_online_room');
+          return false;
+        }
+        const stRoom = getStaticRoom(saved.code);
+        if (!stRoom || stRoom.status === 'finished') return false;
+        startOnlineMatch(saved.code, saved.color || 'w', true);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function requestOnlineRematch() {
+      if (gameMode !== 'multi' || !roomCode || rematchInFlight) return false;
+      rematchInFlight = true;
+      try {
+        const serverRes = await mpApiRequest(`/api/rooms/${encodeURIComponent(roomCode)}/rematch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ color: playerColor })
+        });
+        if (serverRes && serverRes.ok && serverRes.room) {
+          saveAndBroadcastStaticRoom(serverRes.room);
+          applyRemoteRoomState(serverRes.room);
+          if (serverRes.room.resetCount > appliedResetCount) {
+            const overlay = document.getElementById('checkmate-overlay');
+            if (overlay) overlay.classList.remove('visible');
+            checkmateState.bannerVisible = false;
+            return true;
+          }
+          return false;
+        }
+
+        const stRoom = getStaticRoom(roomCode);
+        if (!stRoom) return false;
+        stRoom.rematchVotes = stRoom.rematchVotes || { w: false, b: false };
+        stRoom.rematchVotes[playerColor] = true;
+        stRoom.updatedAt = Date.now();
+
+        const bothAgreed = Boolean(stRoom.rematchVotes.w && stRoom.rematchVotes.b);
+        if (bothAgreed) {
+          stRoom.moves = [];
+          stRoom.turn = 'w';
+          stRoom.status = 'playing';
+          stRoom.gameOverState = null;
+          stRoom.rematchVotes = { w: false, b: false };
+          stRoom.resetCount = (stRoom.resetCount || 0) + 1;
+          saveAndBroadcastStaticRoom(stRoom);
+          applyRemoteRoomState(stRoom);
+          const overlay = document.getElementById('checkmate-overlay');
+          if (overlay) overlay.classList.remove('visible');
+          checkmateState.bannerVisible = false;
+          return true;
+        } else {
+          saveAndBroadcastStaticRoom(stRoom);
+          applyRemoteRoomState(stRoom);
+          return false;
+        }
+      } finally {
+        rematchInFlight = false;
+      }
+    }
+
+    document.getElementById('btn-checkmate-newgame')?.addEventListener('click', async () => {
+      if (gameMode === 'multi' && roomCode) {
+        await requestOnlineRematch();
+      } else {
+        const overlay = document.getElementById('checkmate-overlay');
+        if (overlay) overlay.classList.remove('visible');
+        checkmateState.bannerVisible = false;
+        resetChessBoard(true, false);
+      }
+    });
+    document.getElementById('btn-end-home')?.addEventListener('click', () => {
+      openHomeScreen();
+    });
+    document.getElementById('btn-open-home')?.addEventListener('click', () => {
+      openHomeScreen();
+    });
+    document.getElementById('btn-start-game')?.addEventListener('click', () => {
+      startGame(gameMode, playerColor);
     });
     document.getElementById('btn-checkmate-dismiss')?.addEventListener('click', () => {
       const overlay = document.getElementById('checkmate-overlay');
       if (overlay) overlay.classList.remove('visible');
       checkmateState.bannerVisible = false;
+      activeCamTransition = null;
+      orbitControls.enabled = true;
+      window.dispatchEvent(new CustomEvent('wizardchess:overlaydismissed', { detail: { dismissed: true } }));
     });
 
     // =========================================================================
@@ -4429,7 +6965,39 @@ export function initWizardChess() {
       },
       executeChessMove,
       triggerAIMoveNow,
+      undoLastMove,
+      setBoardTheme,
+      setCaptureFx,
+      setRoyalAura,
+      setPedestalStyle,
+      setMoveHighlightStyle,
+      setMoveTrailStyle,
+      setTacticalAbility,
+      setLiveMatchSettings,
+      activateTacticalAbility,
+      cancelAbilityTargeting,
+      getTacticalState: () => ({
+        equippedTacticalAbility,
+        captureEnergyByColor: { ...captureEnergyByColor },
+        kingClashActive,
+        pendingAbilityTarget: pendingAbilityTarget ? { ...pendingAbilityTarget } : null,
+        activeGuardianShields: {
+          w: activeGuardianShields.w ? { ...activeGuardianShields.w } : null,
+          b: activeGuardianShields.b ? { ...activeGuardianShields.b } : null
+        }
+      }),
+      replayKingFallSequence,
+      reopenEndOverlay,
+      requestOnlineRematch,
+      resumeOnlineMatch,
       resetChessBoard,
+      startGame,
+      startOnlineMatch,
+      openHomeScreen,
+      getSoloKingState: () => ({ ...soloKingState }),
+      getGameMode: () => gameMode,
+      setGameMode: (m) => { gameMode = m; updateTurnUI(); },
+      isGameStarted: () => isGameStarted,
       openLobbyModal,
       closeLobbyModal,
       toggleUI,
@@ -4471,6 +7039,7 @@ export function initWizardChess() {
         activeMoveTweens.length = 0;
         isAnimatingMove = false;
         gameOver = false;
+        gameOverDispatched = false;
         scriptedGameActive = false;
         scriptDeviated = false;
         preMoveHighlightTask = null;
@@ -4525,6 +7094,23 @@ export function initWizardChess() {
         checkmateState: { ...checkmateState },
         capturedByWhite,
         capturedByBlack,
+        activeBoardThemeId,
+        activeCaptureFx,
+        activeRoyalAura,
+        activePedestalStyle,
+        activeMoveHighlightStyle,
+        activeMoveTrail,
+        equippedTacticalAbility,
+        captureEnergyByColor: { ...captureEnergyByColor },
+        kingClashActive,
+        pendingAbilityTarget: pendingAbilityTarget ? { ...pendingAbilityTarget } : null,
+        activeGuardianShields: {
+          w: activeGuardianShields.w ? { ...activeGuardianShields.w } : null,
+          b: activeGuardianShields.b ? { ...activeGuardianShields.b } : null
+        },
+        boardDecorCount: boardDecorGroup.children.length,
+        hasFatalMistakeContext: Boolean(lastFatalMistakeContext),
+        isEpicFinisherActive: Boolean(epicFinisherState.active),
         cameraPos: camera.position.toArray(),
         cameraTarget: orbitControls.target.toArray(),
         playerCamSide,
@@ -4885,6 +7471,127 @@ export function initWizardChess() {
         }
       }
 
+      // Advance Move Trail Sparks
+      for (let i = moveTrailSparks.length - 1; i >= 0; i--) {
+        const sp = moveTrailSparks[i];
+        sp.life -= dt;
+        if (sp.life <= 0) {
+          scene.remove(sp.mesh);
+          moveTrailSparks.splice(i, 1);
+          continue;
+        }
+        sp.mesh.position.addScaledVector(sp.vel, dt);
+        sp.mesh.rotation.y += dt * 5.0;
+        const uLife = Math.max(0.01, sp.life / sp.maxLife);
+        sp.mesh.scale.setScalar(sp.baseScale * uLife);
+      }
+
+      // Advance Capture Lightning Bolts & Geometric Starburst Shockwaves (dispose on expiry)
+      for (let i = captureLightningBolts.length - 1; i >= 0; i--) {
+        const b = captureLightningBolts[i];
+        b.life -= dt;
+        if (b.life <= 0) {
+          scene.remove(b.line);
+          b.line.geometry?.dispose?.();
+          b.line.material?.dispose?.();
+          captureLightningBolts.splice(i, 1);
+          continue;
+        }
+        b.line.material.opacity = Math.max(0, b.life / b.maxLife);
+      }
+      for (let i = captureGeometricPulses.length - 1; i >= 0; i--) {
+        const p = captureGeometricPulses[i];
+        p.life -= dt;
+        if (p.life <= 0) {
+          scene.remove(p.mesh);
+          p.mesh.geometry?.dispose?.();
+          p.mesh.material?.dispose?.();
+          captureGeometricPulses.splice(i, 1);
+          continue;
+        }
+        const prog = 1 - p.life / p.maxLife;
+        const s = p.startScale + (p.endScale - p.startScale) * prog;
+        p.mesh.scale.setScalar(s);
+        p.mesh.rotation.y += p.spinSpeed * dt;
+        if (p.isWireShell) p.mesh.rotation.x += p.spinSpeed * 0.6 * dt;
+        p.mesh.material.opacity = Math.max(0, (1 - prog) * 0.92);
+      }
+
+      // Advance Half-Board Destruction Fissures & Erupting Geometric Spikes (dispose cleanly on expiry)
+      for (let i = halfBoardDestructionEffects.length - 1; i >= 0; i--) {
+        const eff = halfBoardDestructionEffects[i];
+        eff.life -= dt;
+        if (eff.life <= 0) {
+          scene.remove(eff.group);
+          disposeObjectTree(eff.group);
+          halfBoardDestructionEffects.splice(i, 1);
+          continue;
+        }
+        const prog = 1 - eff.life / eff.maxLife;
+        const fadeOut = eff.life < 0.75 ? eff.life / 0.75 : 1;
+        for (let f = 0; f < eff.fissures.length; f++) {
+          const item = eff.fissures[f];
+          item.mat.opacity = item.baseOpacity * fadeOut;
+        }
+        const spikeRise = prog < 0.18 ? prog / 0.18 : 1;
+        for (let s = 0; s < eff.spikes.length; s++) {
+          const sp = eff.spikes[s];
+          sp.mesh.rotation.y += sp.spinY * dt;
+          sp.mesh.scale.set(
+            sp.baseScaleX * fadeOut,
+            sp.baseScaleY * spikeRise * fadeOut,
+            sp.baseScaleX * fadeOut
+          );
+          sp.mat.opacity = 0.92 * fadeOut;
+        }
+      }
+
+      // Animate Purchased Board Sculptures & Perimeter Ambient Sparks
+      for (let i = 0; i < boardThemeAnimatables.length; i++) {
+        const anim = boardThemeAnimatables[i];
+        anim.mesh.position.y = anim.baseY + Math.sin(elapsedTotal * 2.1 + anim.phase) * anim.bobAmp;
+        anim.mesh.rotation.y += anim.rotSpeed * dt;
+        if (anim.spinX) anim.mesh.rotation.x += anim.rotSpeed * 0.45 * dt;
+      }
+      const activeThemeCfg = BOARD_THEME_CONFIGS[activeBoardThemeId];
+      if (activeThemeCfg && activeThemeCfg.decorLevel >= 1 && isGameStarted) {
+        const spawnInterval = Math.max(0.14, 0.46 - activeThemeCfg.decorLevel * 0.08);
+        boardAmbientSparkAccum += dt;
+        if (boardAmbientSparkAccum >= spawnInterval && boardAmbientSparks.length < 18) {
+          boardAmbientSparkAccum = 0;
+          const halfRim = 4.0 * BOARD_SQ_SIZE + 0.11;
+          const side = Math.floor(Math.random() * 4);
+          const along = (Math.random() * 2 - 1) * halfRim;
+          const sx = side < 2 ? along : (side === 2 ? -halfRim : halfRim);
+          const sz = side < 2 ? (side === 0 ? -halfRim : halfRim) : along;
+          const spMat = getTrailSparkMaterial(activeThemeCfg.accentColor);
+          const spMesh = new THREE.Mesh(sharedTrailSparkGeo, spMat);
+          const szBase = 0.013 + activeThemeCfg.decorLevel * 0.003;
+          spMesh.scale.setScalar(szBase);
+          spMesh.position.set(sx, BOARD_SURFACE_Y + 0.02, sz);
+          scene.add(spMesh);
+          boardAmbientSparks.push({
+            mesh: spMesh,
+            baseScale: szBase,
+            life: 1.15,
+            maxLife: 1.15,
+            riseSpeed: 0.18 + activeThemeCfg.decorLevel * 0.04
+          });
+        }
+      }
+      for (let i = boardAmbientSparks.length - 1; i >= 0; i--) {
+        const bs = boardAmbientSparks[i];
+        bs.life -= dt;
+        if (bs.life <= 0) {
+          scene.remove(bs.mesh);
+          boardAmbientSparks.splice(i, 1);
+          continue;
+        }
+        bs.mesh.position.y += bs.riseSpeed * dt;
+        bs.mesh.rotation.y += dt * 3.0;
+        bs.mesh.scale.setScalar(bs.baseScale * Math.max(0.05, bs.life / bs.maxLife));
+      }
+
       // Advance volumetric GLSL brazier flames & active warm firelight flicker
       for (let i = 0; i < brazierFireUniforms.length; i++) {
         brazierFireUniforms[i].uTime.value = elapsedTotal;
@@ -4906,7 +7613,53 @@ export function initWizardChess() {
           Math.cos(elapsedTotal * 9.1 + i) * 0.16;
       }
 
-      if (isAnimatingMove || activeMoveTweens.length > 0 || shatterDebris.length > 0 || checkmateState.active) {
+      // Smoothly interpolate King Clash Cathedral Lighting & Animate Tactical Ability Pulses / Guardian Shield Domes
+      const targetClashBlend = kingClashActive && isGameStarted && !gameOver ? 1 : 0;
+      if (Math.abs(kingClashBlend - targetClashBlend) > 0.002) {
+        kingClashBlend += (targetClashBlend - kingClashBlend) * Math.min(1, dt * 2.8);
+        if (Math.abs(kingClashBlend - targetClashBlend) <= 0.002) {
+          kingClashBlend = targetClashBlend;
+        }
+        applyCathedralLightingBlend(kingClashBlend);
+      }
+
+      for (let i = activeAbilityPulses.length - 1; i >= 0; i--) {
+        const ap = activeAbilityPulses[i];
+        ap.life -= dt;
+        if (ap.life <= 0) {
+          abilityVfxGroup.remove(ap.mesh);
+          ap.mesh.geometry?.dispose?.();
+          ap.mat?.dispose?.();
+          activeAbilityPulses.splice(i, 1);
+          continue;
+        }
+        const prog = 1 - ap.life / ap.maxLife;
+        if (ap.expand) {
+          ap.mesh.scale.setScalar(1 + prog * (ap.endScale || 7.5));
+          ap.mat.opacity = Math.max(0, (1 - prog) * ap.baseOpacity);
+        } else {
+          const fade = ap.life < 0.7 ? ap.life / 0.7 : 1;
+          ap.mat.opacity = ap.baseOpacity * (0.72 + 0.28 * Math.sin(elapsedTotal * ap.pulseSpeed)) * fade;
+        }
+      }
+
+      for (let i = 0; i < guardianDomeGroup.children.length; i++) {
+        const dome = guardianDomeGroup.children[i];
+        dome.rotation.y += dt * 1.15;
+        const pulse = 1 + Math.sin(elapsedTotal * 3.8 + i) * 0.04;
+        dome.scale.setScalar(pulse);
+      }
+
+      if (
+        isAnimatingMove ||
+        activeMoveTweens.length > 0 ||
+        shatterDebris.length > 0 ||
+        moveTrailSparks.length > 0 ||
+        captureLightningBolts.length > 0 ||
+        captureGeometricPulses.length > 0 ||
+        activeAbilityPulses.length > 0 ||
+        checkmateState.active
+      ) {
         renderer.shadowMap.needsUpdate = true;
       }
 
@@ -4929,12 +7682,48 @@ export function initWizardChess() {
       stepScene(dt || 0.016, true);
     }
 
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
+    let lastSyncedW = initialViewport.w;
+    let lastSyncedH = initialViewport.h;
+    let lastSyncedDpr = getOptimalPixelRatio();
 
+    function syncRendererViewport(force = false) {
+      const { w, h } = getViewportDimensions();
+      const dpr = getOptimalPixelRatio();
+      if (!force && w === lastSyncedW && h === lastSyncedH && dpr === lastSyncedDpr) {
+        return;
+      }
+      lastSyncedW = w;
+      lastSyncedH = h;
+      lastSyncedDpr = dpr;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(w, h, false);
+      renderer.shadowMap.needsUpdate = true;
+    }
+
+    window.addEventListener('resize', () => syncRendererViewport(false));
+    window.addEventListener('orientationchange', () => syncRendererViewport(true));
+    if (typeof ResizeObserver !== 'undefined' && container) {
+      const resizeObs = new ResizeObserver(() => syncRendererViewport(false));
+      resizeObs.observe(container);
+    }
+
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+    });
+    renderer.domElement.addEventListener('webglcontextrestored', () => {
+      syncRendererViewport(true);
+      setBoardTheme(activeBoardThemeId);
+      renderer.shadowMap.needsUpdate = true;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        clock.getDelta();
+        syncRendererViewport(false);
+        renderer.shadowMap.needsUpdate = true;
+      }
+    });
 
     // Startup sequence (Standalone Single-Player AI Studio Applet)
     (async () => {
@@ -4944,7 +7733,21 @@ export function initWizardChess() {
       if (urlSide === 'b' || urlSide === 'black') {
         playerColor = 'b';
       }
-      resetChessBoard(true, true);
+      if (isAutomatedTest) {
+        isGameStarted = true;
+      }
+      if (pendingStartAction) {
+        const queued = pendingStartAction;
+        pendingStartAction = null;
+        if (queued.type === 'online') {
+          startOnlineMatch(queued.code, queued.color, queued.isRecovery, queued.overrideBoardTheme);
+        } else {
+          startGame(queued.mode, queued.side);
+        }
+      } else {
+        resetChessBoard(true, true);
+      }
+      syncRendererViewport(true);
       if (navigator.webdriver) {
         window.wizardChess.stepBy(0.9, 15);
       } else {
